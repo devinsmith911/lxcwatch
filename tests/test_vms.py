@@ -1,6 +1,7 @@
 """VMs: commands through the QEMU guest agent, with a fake `qm` that runs them here."""
 
 import os
+import shlex
 import subprocess
 import sys
 
@@ -68,7 +69,30 @@ def test_gx_streams_log_and_returns_exit_code(node, tmp_path, monkeypatch):
     job = f"test-{os.getpid()}"
     r = node(GX + f"\ngx 101 {job} 'echo one; sleep 1; echo \"two  spaced\"; echo; exit 3'\necho \"rc=$?\"", shell="bash")
     assert r.stdout.splitlines() == ["one", "two  spaced", "", "rc=3"], r.stderr
-    assert not os.path.exists(f"/var/tmp/lxcwatch-{job}.log")  # cleaned up
+    assert not [f for f in os.listdir("/var/tmp") if f.startswith(f"lxcwatch-{job}.")]  # cleaned up
+
+
+LOST = "stopped without reporting a result"
+
+
+def test_gx_killed_runner_ends_the_job(node):
+    # Like systemd killing the agent's cgroup when apt upgrades qemu-guest-agent:
+    # the runner, its subshell and the command all die, no __GX_RC__ gets written.
+    job = f"test-killed-{os.getpid()}"
+    log = f"/var/tmp/lxcwatch-{job}.log"
+    script = f'echo one; read -r p b < {log}.pid; kill -9 "$p" "$PPID" "$$"'
+    r = node(GX + f"\ngx 101 {job} {shlex.quote(script)}\necho \"rc=$?\"", shell="bash")
+    assert r.stdout.splitlines()[0] == "one" and LOST in r.stdout and r.stdout.endswith("rc=1\n"), r.stdout + r.stderr
+    assert not [f for f in os.listdir("/var/tmp") if f.startswith(f"lxcwatch-{job}.")]
+
+
+def test_gx_vm_restart_ends_the_job(node):
+    # After a reboot the old pid could belong to anything; the boot id tells.
+    job = f"test-reboot-{os.getpid()}"
+    log = f"/var/tmp/lxcwatch-{job}.log"
+    script = f'read -r p b < {log}.pid; echo "$p another-boot" > {log}.pid; echo one; sleep 3'
+    r = node(GX + f"\ngx 101 {job} {shlex.quote(script)}\necho \"rc=$?\"", shell="bash")
+    assert LOST in r.stdout and r.stdout.endswith("rc=1\n"), r.stdout + r.stderr
 
 
 def test_gx_agent_down(node):
