@@ -73,12 +73,14 @@ _GX_START = (
 )
 # _GX_POLL <log> <n>: prints how many complete lines the log has, then lines n
 # onwards. If the runner is gone (killed, or the VM restarted: another boot id)
-# without writing __GX_RC__, it ends with __GX_LOST__. Exit 3: no log yet.
+# without writing __GX_RC__, it ends with __GX_LOST__. A zombie counts as gone:
+# kill -0 succeeds on one, and nothing reaps it where pid 1 isn't an init. Exit 3: no log yet.
 _GX_POLL = (
     'f=$1; [ -f "$f" ] || exit 3; lost=; '
     'if [ -f "$f.pid" ] && ! grep -q "^__GX_RC__ " "$f"; then '
     'read -r p b < "$f.pid"; '
-    'if [ "$b" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] || ! kill -0 "$p" 2>/dev/null; then lost=1; fi; fi; '
+    'if [ "$b" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] || ! kill -0 "$p" 2>/dev/null '
+    '|| grep -q "^State:.*Z" "/proc/$p/status" 2>/dev/null; then lost=1; fi; fi; '
     't=$(wc -l < "$f" | tr -d " "); echo "$t"; [ "$t" -ge "$2" ] && sed -n "$2,${t}p" "$f"; '
     '[ -n "$lost" ] && echo __GX_LOST__; exit 0'
 )
