@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.2 (2026-12-06)
 
 ### Fixed
 - A package update in a VM that upgraded `qemu-guest-agent` could be stopped partway through, leaving the package half-configured and the job showing as running forever, even after restarting the VM. Updates in VMs with systemd now run outside the guest agent, so restarting it doesn't stop them. If an update in a VM does stop without finishing, for example because the VM restarted, the job now ends as failed instead of waiting.
