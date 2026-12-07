@@ -1,5 +1,6 @@
 """VMs: commands through the QEMU guest agent, with a fake `qm` that runs them here."""
 
+import asyncio
 import os
 import shlex
 import subprocess
@@ -125,3 +126,56 @@ def test_probe_kernel_check():
 def test_lxc_scripts_unchanged_by_guest_support():
     s = node_script("j", 101, "os", None, None, restart="auto")
     assert "pct exec 101 -- sh -c" in s and "qm " not in s and "gx " not in s and "for CT 101" in s
+
+
+
+def _vm_cluster(tmp_path, monkeypatch, replies):
+    """A Cluster with VM 201, whose ssh answers with the exit codes in `replies`, in order.
+    A probe that exits 0 prints "ok", which the stubbed parser takes as a good probe."""
+    from lxcwatch import cluster as cl
+    from lxcwatch.db import DB
+    db = DB(str(tmp_path))
+    db.upsert_seen(201, "pve1", "vm", "running", "", None, type="qemu")
+    c = cl.Cluster.__new__(cl.Cluster)
+    c.db, c.scanning, c.is_busy = db, set(), lambda vmid: False
+    c.cfg = type("C", (), {"refresh_packages": False})()
+    calls = []
+
+    async def resolve(node): return "10.0.0.1"
+
+    async def run(host, cmd, timeout=None):
+        calls.append("ping" if cmd.startswith("qm agent") else "probe")
+        rc = replies.pop(0)
+        return type("R", (), {"rc": rc, "ok": rc == 0, "out": "ok" if rc == 0 else "",
+                              "err": "" if rc == 0 else "QEMU guest agent is not running"})()
+
+    async def no_upstream(info): pass
+    c.resolve, c.ssh, c._resolve = resolve, type("S", (), {"run": staticmethod(run)})(), no_upstream
+    monkeypatch.setattr(cl, "parse_probe", lambda out: {"probe_ok": out == "ok", "components": [], "upstream_errors": []})
+    monkeypatch.setattr(cl, "AGENT_POLL", 0)
+    return c, calls, db
+
+
+def test_scan_after_vm_job_waits_for_the_agent(tmp_path, monkeypatch):
+    # apt restarted qemu-guest-agent (or the VM is rebooting): the first probe
+    # fails, the agent answers the second ping, and the probe runs again.
+    c, calls, db = _vm_cluster(tmp_path, monkeypatch, [AGENT_DOWN, 2, 0, 0])
+    asyncio.run(c.scan_one(201, rediscover=False, after_job=True))
+    assert calls == ["probe", "ping", "ping", "probe"]
+    assert db.container(201)["error"] is None
+
+
+def test_scan_after_vm_job_gives_up(tmp_path, monkeypatch):
+    from lxcwatch import cluster as cl
+    c, calls, db = _vm_cluster(tmp_path, monkeypatch, [AGENT_DOWN] + [2] * 1000)
+    monkeypatch.setattr(cl, "AGENT_WAIT", 0.05)
+    monkeypatch.setattr(cl, "AGENT_POLL", 0.01)
+    asyncio.run(c.scan_one(201, rediscover=False, after_job=True))
+    assert calls[0] == "probe" and set(calls[1:]) == {"ping"}
+    assert "guest agent" in db.container(201)["error"]
+
+
+def test_scheduled_vm_scan_does_not_wait(tmp_path, monkeypatch):
+    c, calls, db = _vm_cluster(tmp_path, monkeypatch, [AGENT_DOWN])
+    asyncio.run(c.scan_one(201, rediscover=False))
+    assert calls == ["probe"] and "guest agent" in db.container(201)["error"]

@@ -36,6 +36,12 @@ def stored_self_update(db: DB) -> dict | None:
     return {**found, "current": __version__}
 
 
+# After a job, how long to wait for a VM's guest agent to come back (it
+# restarts when apt upgrades it, and a restarted VM takes a while to boot).
+AGENT_WAIT = 180
+AGENT_POLL = 5
+
+
 def probe_error(kind: str, r) -> str:
     """Why a scan got no probe output, in words."""
     err = r.err.strip()
@@ -164,15 +170,28 @@ class Cluster:
                 self.scan_progress = None
             self.db.set("last_scan", json.dumps({"at": time.time(), "took": round(time.time() - started, 1), "count": len(cts)}))
 
-    async def scan_one(self, vmid: int, rediscover: bool = True, fresh: bool = False) -> None:
+    async def scan_one(self, vmid: int, rediscover: bool = True, fresh: bool = False, after_job: bool = False) -> None:
+        """Scan one guest. `after_job`: a job just ended, so a VM's guest agent
+        may be restarting (apt upgraded it) or the VM rebooting; wait for the
+        agent rather than report it missing."""
         token = FRESH_SINCE.set(time.time()) if fresh and FRESH_SINCE.get() is None else None
         try:
-            await self._scan_one(vmid, rediscover)
+            await self._scan_one(vmid, rediscover, after_job)
         finally:
             if token:
                 FRESH_SINCE.reset(token)
 
-    async def _scan_one(self, vmid: int, rediscover: bool) -> None:
+    async def _wait_for_agent(self, addr: str, vmid: int) -> bool:
+        """Poll the VM's guest agent for up to AGENT_WAIT seconds; True once it answers."""
+        deadline = time.monotonic() + AGENT_WAIT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(AGENT_POLL)
+            r = await self.ssh.run(addr, f"qm agent {vmid} ping", timeout=30)
+            if r.ok:
+                return True
+        return False
+
+    async def _scan_one(self, vmid: int, rediscover: bool, after_job: bool = False) -> None:
         if rediscover:
             try:
                 await self.discover()
@@ -191,7 +210,11 @@ class Cluster:
         try:
             kind = row.get("type") or "lxc"
             script = probe_script(self.cfg.refresh_packages, kind)
-            r = await self.ssh.run(await self.resolve(row["node"]), exec_cmd(kind, vmid, script, timeout=280), timeout=300)
+            addr = await self.resolve(row["node"])
+            cmd = exec_cmd(kind, vmid, script, timeout=280)
+            r = await self.ssh.run(addr, cmd, timeout=300)
+            if kind == "qemu" and after_job and r.rc == AGENT_DOWN and await self._wait_for_agent(addr, vmid):
+                r = await self.ssh.run(addr, cmd, timeout=300)
             info = parse_probe(r.out)
             if not info["probe_ok"]:
                 raise RuntimeError(probe_error(kind, r))

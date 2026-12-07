@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- After an update or restart in a VM, the dashboard no longer says the QEMU guest agent isn't available while the agent is still restarting or the VM is still booting. lxcwatch now waits up to 3 minutes for the agent to answer before scanning the VM again.
+
 ## 3.0.2 (2026-12-06)
 
 ### Fixed

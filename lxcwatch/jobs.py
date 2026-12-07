@@ -495,7 +495,7 @@ class Jobs:
         self.db.update_job(job_id, status=status, rc=rc, finished_at=time.time())
         self._close(job_id, vmid)
         try:
-            await self.cluster.scan_one(vmid)
+            await self.cluster.scan_one(vmid, after_job=True)
         finally:
             self._settled(job_id)
 
