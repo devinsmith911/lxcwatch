@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sign in · lxcwatch</title>
 <script>try { const t = JSON.parse(localStorage.getItem("lxcwatch.theme")); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
 <link rel="icon" href="/favicon.ico" sizes="48x48">
@@ -47,6 +47,9 @@ button { width: 100%; margin-top: 20px; font: inherit; font-weight: 600; padding
 button:disabled { opacity: .6; cursor: default; }
 .error { display: none; margin-top: 14px; padding: 8px 10px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 13px; }
 .error.show { display: block; }
+/* iOS zooms into fields with text under 16px. */
+@media (max-width: 760px), (pointer: coarse) { input { font-size: 16px; } }
+main { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); padding-bottom: max(40px, env(safe-area-inset-bottom)); }
 </style>
 </head>
 <body>

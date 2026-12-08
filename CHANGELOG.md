@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Click or tap anywhere on a container's row to open its details. The separate Details button is gone, and each row now has at most one update button: Update app when there's an app update (the app update installs package updates too), otherwise Update packages. Rows are shorter as a result, and long errors are cut to two lines in the table (one on phones). The full text is in the details.
+- The details panel now has one highlighted button: the action that's most likely needed. Restart, Rescan and Shell are under a More (⋯) menu, except that Restart stays next to the updates when it's the only thing left to do. While a job runs, a Live log button replaces the update buttons. Long lists of pending packages show the first few, with security updates first, and a Show all button.
+- The Activity button shows how many jobs are running.
+- Update all only appears when there's something to update or an update run is in progress.
+- On phones, the list starts much higher on the screen. The search box, a Filter button and Update all share one row. The Filter button opens a sheet with the LXC/VM switch, Hide stopped, Hide non-scripts and sorting. The scan status and Scan now moved into the connection menu (the status dot in the header). The scan line still appears above the list while a scan runs or when it fails.
+- On phones, container cards are simpler: the name and node, the app version, then the package badges with a single update button. Tags, uptime and scan times are left to the details, and automatic updates only show when they're paused.
+- On phones, select containers with the Select button next to Filter, or press and hold a card. The checkboxes only show while selecting, and the selection bar runs along the bottom of the screen with a Done button.
+- On phones, the list shows 20 cards at a time with a Show more button, instead of pages.
+- On phones, the details panel's buttons sit at the bottom of the screen within reach of your thumb, and swiping the panel to the right closes it. Dialogs open as sheets from the bottom, and buttons are bigger and easier to tap.
+
+### Fixed
+- The back button or gesture now closes the details panel, a dialog or the shell, instead of leaving lxcwatch.
+- iPhones no longer zoom in when you tap the search box or another field, including on the sign-in page.
+- Installed as an app on a phone with a notch, the header and the bottom bars no longer sit under the notch or the home indicator.
+
 ## 3.1.0 (2026-12-08)
 
 ### Changed

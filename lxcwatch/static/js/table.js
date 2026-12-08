@@ -1,7 +1,7 @@
 // The main view: filter pills, toolbar, batch progress, the container table and paging.
-import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, Ext, KIND_LABEL, STEP_BADGE, ago, api, canAppUpdate, duration, html, isUnknown, isVM, needsUpdate, notScript, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
+import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, Ext, Icon, KIND_LABEL, SHOW_STEP, STEP_BADGE, ago, appPending, canAppUpdate, duration, html, isUnknown, isVM, narrow, needsUpdate, notScript, osPending, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
 import { attempt, openDetails, openDialog, openJob, refresh, setAutoPolicy, startUpdate } from "./actions.js";
-import { openUpdateAll } from "./dialogs.js";
+import { DIALOGS, Modal, openUpdateAll } from "./dialogs.js";
 
 // How each column sorts: the value to compare, and which way the first click
 // goes. null means "nothing to show" and always sorts last, in either direction.
@@ -20,8 +20,8 @@ const SORTS = {
   scanned: [c => c.scanned_at || 0, "asc"],
 };
 
-// The sort in effect: none if its column is hidden.
-const activeSort = () => state.sort && SORTS[state.sort.key] && state.columns.includes(state.sort.key) ? state.sort : null;
+// The sort in effect: none if its column is hidden (phones have no columns).
+const activeSort = () => state.sort && SORTS[state.sort.key] && (narrow() || state.columns.includes(state.sort.key)) ? state.sort : null;
 
 function sorted(rows) {
   const s = activeSort();
@@ -66,8 +66,10 @@ function visible() {
   }));
 }
 
-// The rows on the current page, keeping the page number in range.
+// The rows on the current page, keeping the page number in range. Phones have
+// no pages: the first showCount rows, and a "Show more" button.
 function pageOf(rows) {
+  if (narrow()) return { start: 0, pages: 1, shown: rows.slice(0, state.showCount) };
   const size = Number(state.pageSize) || rows.length || 1;
   const pages = Math.max(1, Math.ceil(rows.length / size));
   state.page = Math.min(Math.max(1, state.page), pages);
@@ -112,8 +114,7 @@ function TypeFilter({ cs }) {
   if (!n.qemu || !n.lxc) return null;
   return html`<div class="typeseg" role="group" aria-label="Show containers or VMs">${GUEST_TYPES.map(([t, label]) => html`
     <button key=${t} type="button" class=${state.guestType === t ? "on" : undefined} aria-pressed=${String(state.guestType === t)}
-      onClick=${() => setGuestType(t)}>${label}<b>${n[t]}</b></button>`)}</div>
-    <span class="pillsep" aria-hidden="true"></span>`;
+      onClick=${() => setGuestType(t)}>${label}<b>${n[t]}</b></button>`)}</div>`;
 }
 
 function Stats() {
@@ -135,15 +136,18 @@ function Stats() {
     packages: cs.filter(c => c.pkg_count).length, security: cs.filter(c => c.pkg_security).length,
     problems: cs.filter(problem).length, unknown: cs.filter(isUnknown).length };
   // Each pill filters the table; clicking the active one shows everything again.
-  return html`<div class="pills" id="stats" ref=${strip}><${TypeFilter} cs=${all} /><div class="pillgroup" role="group" aria-label="Filter by status">${PILLS.map(([f, label, color]) => {
+  // Phones keep the LXC/VM switch in the filter sheet, and drop "All" (tapping
+  // the active pill clears it).
+  const types = bothTypes() && html`<span class="hide-mobile typewrap"><${TypeFilter} cs=${all} /><span class="pillsep" aria-hidden="true"></span></span>`;
+  return html`<div class="pills" id="stats" ref=${strip}>${types}<div class="pillgroup" role="group" aria-label="Filter by status">${PILLS.map(([f, label, color]) => {
     const live = n[f] || f === "all";
-    return html`<button key=${f} class="pill${live ? "" : " zero"}${state.filter === f ? " active" : ""}" aria-pressed=${String(state.filter === f)}
+    return html`<button key=${f} class="pill${live ? "" : " zero"}${state.filter === f ? " active" : ""}${f === "all" ? " hide-mobile" : ""}" aria-pressed=${String(state.filter === f)}
       title=${f === "all" ? `${running} running · ${cs.length - running} stopped` : undefined}
       style="--c: var(${live ? color : "--idle"})" onClick=${() => setFilter(f)}>${label}<b>${n[f]}</b></button>`;
   })}</div></div>`;
 }
 
-function ScanInfo() {
+export function ScanInfo({ id = "scaninfo" }) {
   const s = state.data?.scan;
   let info = "Loading…";
   if (state.error) info = html`<span class="err">${state.error}</span>`;
@@ -152,7 +156,7 @@ function ScanInfo() {
     const scanning = s.progress?.total ? `Scanning ${s.progress.done} of ${s.progress.total}…` : "Scanning…";
     info = html`${s.running ? scanning : `${s.last ? `Last scan ${ago(s.last.at)}` : "Not scanned yet"}${next}`}${s.error && html` · <span class="badge bad">${s.error}</span>`}`;
   }
-  return html`<span class="scaninfo" id="scaninfo">${info}</span>`;
+  return html`<span class="scaninfo" id=${id}>${info}</span>`;
 }
 
 function ScanProgress() {
@@ -162,7 +166,7 @@ function ScanProgress() {
     <div style="width:${Math.round(p.done / p.total * 100)}%"></div></div>`;
 }
 
-async function scanNow() {
+export async function scanNow() {
   await attempt(() => post("/api/scan"));
   refresh();
 }
@@ -195,18 +199,53 @@ function ColumnPicker() {
 
 const colLabel = k => COLUMNS.find(([c]) => c === k)[1];
 
-// Phones have no column headings to click, so they get a select instead.
-function SortPicker() {
-  const s = activeSort();
-  return html`<span class="sortpick only-mobile">
-    <select id="sortsel" aria-label="Sort by" onChange=${e => setSort(e.target.value ? { key: e.target.value, dir: SORTS[e.target.value][1] } : null)}>
-      <option value="" selected=${!s}>Sort: default</option>
-      ${state.columns.map(k => html`<option key=${k} value=${k} selected=${s?.key === k}>Sort: ${colLabel(k)}</option>`)}
-    </select>
-    ${s && html`<button type="button" class="chip" title="Reverse the order" aria-label=${s.dir === "asc" ? "Ascending, reverse" : "Descending, reverse"}
-      onClick=${() => setSort({ ...s, dir: s.dir === "asc" ? "desc" : "asc" })}>${s.dir === "asc" ? "↑" : "↓"}</button>`}
-  </span>`;
+// ---- Phones: filters and sorting in a sheet, so the list starts higher ----
+const filtersOn = () => state.hideStopped || state.hideNonScript || !!activeSort() || (bothTypes() && state.guestType !== "all");
+
+function resetFilters() {
+  state.hideStopped = state.hideNonScript = false;
+  store("hideStopped", false);
+  store("hideNonScript", false);
+  setGuestType("all");
+  setSort(null);
 }
+
+// Changes apply as they're made; Done only closes the sheet.
+function FilterSheet() {
+  const s = activeSort(), cs = state.data?.containers || [];
+  return html`<${Modal} id="filters" onOk=${close => close(true)}>
+    <h3 style="margin-top:0">Filter and sort</h3>
+    ${bothTypes() && html`<h4>Show</h4><${TypeFilter} cs=${cs} />`}
+    <h4>Hide</h4>
+    <div class="sheetopts">
+      <label class="check"><input type="checkbox" id="hidestopped-m" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Stopped guests</label>
+      <label class="check"><input type="checkbox" id="hidenonscript-m" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} />
+        <span>Non-scripts <span class="muted small">(no community-scripts update and no docker compose apps)</span></span></label>
+    </div>
+    <h4>Sort by</h4>
+    <div class="sortrow">
+      <select id="sortsel" aria-label="Sort by" onChange=${e => setSort(e.target.value ? { key: e.target.value, dir: SORTS[e.target.value][1] } : null)}>
+        <option value="" selected=${!s}>Default order</option>
+        ${COLUMNS.map(([k]) => html`<option key=${k} value=${k} selected=${s?.key === k}>${colLabel(k)}</option>`)}
+      </select>
+      ${s && html`<span class="seg"><button type="button" class=${s.dir === "asc" ? "on" : ""} aria-pressed=${String(s.dir === "asc")} onClick=${() => setSort({ ...s, dir: "asc" })}>↑ Ascending</button><button type="button" class=${s.dir === "desc" ? "on" : ""} aria-pressed=${String(s.dir === "desc")} onClick=${() => setSort({ ...s, dir: "desc" })}>↓ Descending</button></span>`}
+    </div>
+    <div class="actions" style="justify-content:flex-end;margin-top:18px">
+      <button type="button" disabled=${!filtersOn()} onClick=${resetFilters}>Reset</button>
+      <button value="ok" class="primary">Done</button>
+    </div>
+  <//>`;
+}
+DIALOGS.filters = FilterSheet;
+
+function toggleSelecting() {
+  state.selecting = !state.selecting;
+  if (!state.selecting) state.selected.clear();
+  update();
+}
+
+// Update all only when there's something to update (or a run to watch).
+const anyPending = () => !!state.data && (state.data.batch?.status === "running" || state.data.containers.some(c => appPending(c) || osPending(c)));
 
 // Column widths. Until the first drag the browser sizes the columns. The first
 // drag takes every column's current width, and from then on the table uses those
@@ -279,19 +318,26 @@ function SortHeader({ k }) {
       onPointerDown=${e => startResize(e, k)} onKeyDown=${e => resizeKey(e, k)}></span></th>`;
 }
 
+// On phones the scan line only shows while there's news: a scan running or an
+// error. The rest of the time it's in the connection menu.
+const scanNews = () => !!(state.error || state.data?.scan.running || state.data?.scan.error);
+
 const Toolbar = () => html`<div class="toolbar">
-  <input type="search" id="q" placeholder="Filter by name, ID, node, tag" value=${state.q} onInput=${e => { state.q = e.target.value; state.page = 1; update(); }} />
-  <label class="toggle chip"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>
-  <label class="toggle chip" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>
-  <${ColumnPicker} />
-  <${SortPicker} />
+  <input type="search" id="q" placeholder=${narrow() ? "Search" : "Filter by name, ID, node, tag"} aria-label="Filter by name, ID, node or tag" value=${state.q} onInput=${e => { state.q = e.target.value; state.page = 1; update(); }} />
+  <label class="toggle chip hide-mobile"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>
+  <label class="toggle chip hide-mobile" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>
+  <span class="hide-mobile"><${ColumnPicker} /></span>
+  <button type="button" id="filterbtn" class="only-mobile tbtn${filtersOn() ? " on" : ""}" aria-label=${filtersOn() ? "Filter and sort (some are on)" : "Filter and sort"} title="Filter and sort"
+    onClick=${() => openDialog("filters")}><${Icon}><path d="M4 6h16M7 12h10M10 18h4"/><//>${filtersOn() && html`<span class="ondot" aria-hidden="true"></span>`}</button>
+  <button type="button" id="selectbtn" class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
+    onClick=${toggleSelecting}><${Icon}><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/><//></button>
   <span class="spacer"></span>
-  <div class="scanbar">
+  <div class="scanbar${scanNews() ? " news" : ""}">
     <${ScanInfo} />
     <${ScanProgress} />
-    <button id="scanbtn" disabled=${!!state.data?.scan.running} onClick=${scanNow}>Scan now</button>
-    <button id="updateall" class="primary" onClick=${openUpdateAll}>Update all</button>
+    <button id="scanbtn" class="hide-mobile" disabled=${!!state.data?.scan.running} onClick=${scanNow}>Scan now</button>
   </div>
+  ${anyPending() && html`<button id="updateall" class="primary" onClick=${openUpdateAll}>Update all</button>`}
 </div>`;
 
 async function stopBatch() {
@@ -463,18 +509,20 @@ function AutoCell({ c }) {
   return html`<span class="badge${on ? "" : " muted"}" title="Automatic updates: ${AUTO_NAME[c.auto.policy]}${on ? "" : " (turned off under Automatic updates in the menu)"}">${what}${AUTO_SHORT[c.auto.policy]}</span>`;
 }
 
-// The optional cells, by column key. Empty ones collapse on mobile.
+// The cells, by column key. Every row has all of them: a column switched off
+// on desktop is hidden with the class "off", since phone cards don't follow the
+// column picker. Long errors are cut short here; Details has them in full.
 const CELLS = {
-  container: (c, rs) => html`<td class="c-container"><div class="name"><span class="dot" title=${rs}></span>${c.vmid} · ${c.name}${isVM(c) && html` <span class="badge vm" title="Virtual machine, reached through the QEMU guest agent">VM</span>`}${c.status !== "running" && html` <span class="badge">${c.status}</span>`}</div>
+  container: (c, rs, off) => html`<td class="c-container${off}"><div class="name"><span class="dot" title=${rs}></span><button type="button" class="namebtn">${c.vmid} · ${c.name}</button>${isVM(c) && html` <span class="badge vm" title="Virtual machine, reached through the QEMU guest agent">VM</span>`}${c.status !== "running" && html` <span class="badge">${c.status}</span>`}</div>
     ${c.os && html`<div class="small muted ctinfo">${c.os}</div>`}
-    ${c.error && html`<div class="err small">${c.error}</div>`}</td>`,
-  node: c => html`<td class="c-node"><span class="badge node">${c.node}</span></td>`,
-  tags: c => html`<td class="c-tags">${c.tags.length > 0 && html`<div class="tags">${c.tags.map(t => html`<span class="badge" key=${t}>${t}</span>`)}</div>`}</td>`,
-  app: c => html`<td class="c-app" data-label="App:"><${AppCell} c=${c} />${c.upstream_errors.length > 0 && html`<div class="err small">${c.upstream_errors.join("; ")}</div>`}</td>`,
-  packages: c => html`<td class="c-packages" data-label="OS:"><${PackagesCell} c=${c} /></td>`,
-  auto: c => html`<td class="c-auto"><${AutoCell} c=${c} /></td>`,
-  uptime: c => html`<td class="c-uptime small muted" title=${c.started_at ? "Running since " + new Date(c.started_at * 1000).toLocaleString() : undefined}>${c.status === "running" && c.started_at ? html`<span class="only-mobile">${"up\u00a0"}</span>${duration(Date.now() / 1000 - c.started_at)}` : html`<span class="dash">—</span>`}</td>`,
-  scanned: c => html`<td class="c-scanned small muted">${c.scanning ? "scanning…" : ago(c.scanned_at)}</td>`,
+    ${c.error && html`<div class="err small clamp" title=${c.error}>${c.error}</div>`}</td>`,
+  node: (c, rs, off) => html`<td class="c-node${off}"><span class="badge node">${c.node}</span></td>`,
+  tags: (c, rs, off) => html`<td class="c-tags${off}">${c.tags.length > 0 && html`<div class="tags">${c.tags.map(t => html`<span class="badge" key=${t}>${t}</span>`)}</div>`}</td>`,
+  app: (c, rs, off) => html`<td class="c-app${off}"><${AppCell} c=${c} />${c.upstream_errors.length > 0 && html`<div class="err small clamp" title=${c.upstream_errors.join("; ")}>${c.upstream_errors.join("; ")}</div>`}</td>`,
+  packages: (c, rs, off) => html`<td class="c-packages${off}"><${PackagesCell} c=${c} /></td>`,
+  auto: (c, rs, off) => html`<td class="c-auto${off}${c.auto?.paused ? " paused" : ""}"><${AutoCell} c=${c} /></td>`,
+  uptime: (c, rs, off) => html`<td class="c-uptime small muted${off}" title=${c.started_at ? "Running since " + new Date(c.started_at * 1000).toLocaleString() : undefined}>${c.status === "running" && c.started_at ? duration(Date.now() / 1000 - c.started_at) : html`<span class="dash">—</span>`}</td>`,
+  scanned: (c, rs, off) => html`<td class="c-scanned small muted${off}${c.scanning ? " scanning" : ""}">${c.scanning ? "scanning…" : ago(c.scanned_at)}</td>`,
 };
 
 function toggleSelected(id, on) {
@@ -482,19 +530,59 @@ function toggleSelected(id, on) {
   update();
 }
 
+// A tap on a row opens Details, or picks the row while selecting.
+function openRow(c) {
+  if (state.selecting) toggleSelected(c.vmid, !state.selected.has(c.vmid));
+  else openDetails(c.vmid);
+}
+
+let pressTimer = null, pressed = false;
+function rowClick(e, c) {
+  if (pressed) { pressed = false; return; }
+  if (e.target.closest(".c-select") && !e.target.closest("input")) return toggleSelected(c.vmid, !state.selected.has(c.vmid));
+  // Buttons and links do their own thing; so does selecting text. The name
+  // button is the row's own (for the keyboard), and its click lands here.
+  if (e.target.closest("button:not(.namebtn), a, input, label, select") || String(getSelection() || "")) return;
+  openRow(c);
+}
+
+// Phones: a long press starts selecting, with that row picked.
+function pressStart(e, c) {
+  if (e.pointerType !== "touch" || !narrow() || state.selecting || e.target.closest("button:not(.namebtn), a, input")) return;
+  const x0 = e.clientX, y0 = e.clientY, row = e.currentTarget;
+  const cancel = () => { clearTimeout(pressTimer); row.removeEventListener("pointermove", moved); row.removeEventListener("pointerup", cancel); row.removeEventListener("pointercancel", cancel); };
+  const moved = ev => { if (Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) > 10) cancel(); };
+  row.addEventListener("pointermove", moved);
+  row.addEventListener("pointerup", cancel);
+  row.addEventListener("pointercancel", cancel);
+  pressTimer = setTimeout(() => {
+    cancel();
+    pressed = true;
+    setTimeout(() => { pressed = false; }, 800);
+    navigator.vibrate?.(10);
+    state.selecting = true;
+    toggleSelected(c.vmid, true);
+  }, 500);
+}
+
+// One button per row: the app update if there is one (community-scripts
+// `update` also updates packages), else the package update. Details has the rest.
+function RowAction({ c }) {
+  if (c.job) return html`<span class="badge warn">updating…</span>`;
+  const failed = c.last_job?.status === "failed" && html`<span class="badge bad">last ${KIND_LABEL[c.last_job.kind] || c.last_job.kind} failed</span>`;
+  if (c.status !== "running") return failed || null;
+  const app = canAppUpdate(c) && (c.outdated || c.components.some(x => x.missing_version));
+  const button = app ? html`<button class="primary" onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>`
+    : c.pkgmgr && c.pkg_count ? html`<button onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>` : null;
+  return html`${failed}${button}`;
+}
+
 function Row({ c }) {
-  const running = c.status === "running", busy = !!c.job, picked = state.selected.has(c.vmid), rs = rowState(c);
-  // Update buttons only appear when there's something to update; Details always
-  // has them for a manual run.
-  return html`<tr class="r-${rs}${picked ? " selected" : ""}">
+  const picked = state.selected.has(c.vmid), rs = rowState(c);
+  return html`<tr class="r-${rs}${picked ? " selected" : ""}" onClick=${e => rowClick(e, c)} onPointerDown=${e => pressStart(e, c)}>
     <td class="c-select"><input type="checkbox" checked=${picked} aria-label="Select ${c.vmid}" onChange=${e => toggleSelected(c.vmid, e.target.checked)} /></td>
-    ${state.columns.map(k => CELLS[k](c, rs))}
-    <td class="c-actions"><div class="actions">
-      ${busy ? html`<span class="badge warn">updating…</span>` : c.last_job?.status === "failed" && html`<span class="badge bad">last ${KIND_LABEL[c.last_job.kind] || c.last_job.kind} failed</span>`}
-      ${running && !busy && canAppUpdate(c) && (c.outdated || c.components.some(x => x.missing_version)) ? html`<button class="primary" onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>` : null}
-      ${running && !busy && c.pkgmgr && c.pkg_count ? html`<button onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>` : null}
-      <button onClick=${() => openDetails(c.vmid)}>Details</button>
-    </div></td></tr>`;
+    ${COLUMNS.map(([k]) => CELLS[k](c, rs, state.columns.includes(k) ? "" : " off"))}
+    <td class="c-actions"><div class="actions"><${RowAction} c=${c} /></div></td></tr>`;
 }
 
 function selectPage(on) {
@@ -504,7 +592,8 @@ function selectPage(on) {
 
 function Table() {
   const shown = state.data ? pageOf(visible()).shown : [];
-  return html`<div class="tablewrap"><table class=${sized() ? "sized" : undefined} style=${sized() ? `--tw:${tableWidth()}px` : undefined}>
+  const cls = [sized() && "sized", state.selecting && "selecting"].filter(Boolean).join(" ");
+  return html`<div class="tablewrap"><table class=${cls || undefined} style=${sized() ? `--tw:${tableWidth()}px` : undefined}>
     <thead><tr>
       <th class="c-select"><input type="checkbox" id="selall" aria-label="Select all" checked=${shown.length > 0 && shown.every(c => state.selected.has(c.vmid))} onChange=${e => selectPage(e.target.checked)} /></th>
       ${state.columns.map(k => html`<${SortHeader} key=${k} k=${k} />`)}<th class="c-actions" data-col="actions"></th>
@@ -524,7 +613,15 @@ function Pager() {
   const d = state.data, rows = d ? visible() : [];
   const { start, shown, pages } = pageOf(rows);
   const total = d?.containers.length;
-  const info = !d ? "" : rows.length ? `Showing ${start + 1}–${start + shown.length} of ${rows.length}${rows.length < total ? ` (${total - rows.length} filtered out)` : ""}` : `0 of ${total} containers match`;
+  const filtered = rows.length < total ? ` (${total - rows.length} filtered out)` : "";
+  if (narrow()) {
+    const more = rows.length - shown.length;
+    return html`<div class="pager">
+      <span class="muted small" id="pageinfo">${!d ? "" : rows.length ? `${shown.length} of ${rows.length}${filtered}` : `0 of ${total} match`}</span>
+      ${more > 0 && html`<button id="more" onClick=${() => { state.showCount += SHOW_STEP; update(); }}>Show ${Math.min(more, SHOW_STEP)} more</button>`}
+    </div>`;
+  }
+  const info = !d ? "" : rows.length ? `Showing ${start + 1}–${start + shown.length} of ${rows.length}${filtered}` : `0 of ${total} containers match`;
   return html`<div class="pager">
     <span class="muted small" id="pageinfo">${info}</span>
     <div class="actions">
@@ -551,15 +648,22 @@ async function bulkAuto() {
   if (r) await attempt(() => setAutoPolicy(ids, r.policy, r.rollback));
 }
 
+function clearSelection() {
+  state.selected.clear();
+  state.selecting = false;
+  update();
+}
+
+// While selecting on a phone the bar stays up, even with nothing picked yet.
 function Bulk() {
   const n = state.selected.size;
-  return html`<div class="bulk${n > 0 ? " show" : ""}" id="bulk">
+  return html`<div class="bulk${n > 0 || state.selecting ? " show" : ""}" id="bulk">
     <span id="bulkcount">${state.data ? `${n} selected` : ""}</span>
     <label class="check"><input type="checkbox" id="bulksnap" checked=${state.bulkSnapshot} onChange=${e => { state.bulkSnapshot = e.target.checked; update(); }} /> Snapshot first</label>
-    <button id="bulkapp" class="primary" onClick=${() => bulkUpdate("app")}>Update apps</button>
-    <button id="bulkos" onClick=${() => bulkUpdate("os")}>Update packages</button>
-    <button id="bulkauto" onClick=${bulkAuto}>Automatic updates</button>
-    <button id="bulkclear" onClick=${() => { state.selected.clear(); update(); }}>Clear</button>
+    <button id="bulkapp" class="primary" disabled=${!n} onClick=${() => bulkUpdate("app")}>Update apps</button>
+    <button id="bulkos" disabled=${!n} onClick=${() => bulkUpdate("os")}>Update packages</button>
+    <button id="bulkauto" disabled=${!n} onClick=${bulkAuto}>Automatic updates</button>
+    <button id="bulkclear" onClick=${clearSelection}>${state.selecting ? "Done" : "Clear"}</button>
   </div>`;
 }
 

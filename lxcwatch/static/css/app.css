@@ -127,6 +127,20 @@ input[type=search] { font: inherit; padding: 5px 10px; border: 1px solid var(--b
 .colpick .pop hr { border: 0; border-top: 1px solid var(--border); margin: 1px 0; }
 .colpick .pop button { font-size: 12px; }
 .spacer { flex: 1; }
+.tbtn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; color: var(--muted); }
+.tbtn .ico { width: 18px; height: 18px; }
+.tbtn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.tbtn .ondot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+/* The filter sheet. */
+.sheetopts { display: flex; flex-direction: column; gap: 10px; }
+.sheetopts label.check { align-items: flex-start; }
+.sheetopts input { margin-top: 3px; }
+.sortrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sortrow .seg button { padding: 6px 10px; font-size: 13px; }
+dialog .typeseg { display: flex; }
+dialog .typeseg button { flex: 1; justify-content: center; padding: 6px 10px; }
+/* Jobs running, as a count on the Activity button. */
+header.hero .hbtn .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #fff; color: #3b2fc9; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
 input.field { font: inherit; width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); margin-top: 4px; }
 .sectionhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 18px 0 8px; }
 .sectionhead h3 { margin: 0; }
@@ -190,9 +204,6 @@ th .sorth:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 th .sortarrow { font-size: 11px; opacity: 0; }
 th .sorth:hover .sortarrow { opacity: .5; }
 th .sorth.on .sortarrow { opacity: 1; color: var(--accent); }
-.sortpick { display: none; align-items: center; gap: 4px; }
-.sortpick select { font-size: 12px; padding: 3px 8px; border-radius: 999px; }
-.sortpick button { padding: 2px 9px; border-radius: 999px; font-size: 12px; }
 td.c-node, td.c-auto, td.c-uptime, td.c-scanned { white-space: nowrap; }
 tr.selected td { background: var(--accent-soft); }
 /* Badges tinted like the selection would vanish on a selected row. */
@@ -207,6 +218,15 @@ tr.r-stopped .name { color: var(--muted); }
 /* Only with a real pointer: touch screens keep :hover stuck on the last row tapped. */
 @media (hover: hover) { tbody tr:hover td { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); } }
 .name { font-weight: 600; }
+tbody tr:not(.empty) { cursor: pointer; }
+.namebtn { all: unset; cursor: pointer; font-weight: 600; }
+.namebtn:hover { text-decoration: underline; }
+.namebtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+/* Columns switched off in the picker (phone cards show what they need). */
+td.off { display: none; }
+/* Long errors: a couple of lines here, all of it in Details. */
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+td.c-actions .actions { justify-content: flex-end; }
 .badge { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 12px; line-height: 1.4; vertical-align: middle; white-space: nowrap; background: var(--chip); margin: 1px 2px 1px 0; }
 .badge.ok { background: var(--ok-bg); color: var(--ok); }
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
@@ -230,7 +250,16 @@ tr.r-stopped .name { color: var(--muted); }
 .xbtn { flex: none; width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-color: transparent; background: transparent; color: var(--muted); border-radius: 8px; }
 .xbtn:hover:not(:disabled) { border-color: var(--border); background: var(--bg); color: var(--text); }
 .xbtn .ico { width: 18px; height: 18px; }
-.dactions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.dactions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.dfoot { padding: 12px 20px 0; }
+.more { position: relative; }
+.more summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); cursor: pointer; user-select: none; }
+.more summary::-webkit-details-marker { display: none; }
+.more summary:hover, .more[open] summary { border-color: var(--accent); }
+.more .pop { position: absolute; right: 0; top: calc(100% + 6px); display: flex; flex-direction: column; min-width: 170px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.2); z-index: 20; }
+.more .pop button { text-align: left; border-color: transparent; background: transparent; padding: 8px 10px; }
+.more .pop button:hover:not(:disabled) { background: var(--chip); border-color: transparent; }
+.showall { margin-top: 8px; width: 100%; }
 .drawer .body { overflow: auto; padding: 16px 20px; flex: 1; }
 .drawer h3 { margin: 18px 0 8px; font-size: 14px; }
 pre.log { background: var(--code); color: var(--code-text); padding: 12px; border-radius: 6px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 55vh; overflow: auto; margin: 0; }
@@ -304,91 +333,150 @@ a.ext::after { content: " ↗"; font-size: .85em; }
 .shellpanel header h1 { margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shellbar { display: flex; gap: 8px; align-items: center; padding: 8px 20px; border-bottom: 1px solid var(--border); min-height: 50px; }
 .term { flex: 1; min-height: 0; background: #0b0e12; padding: 8px 4px 8px 10px; }
+/* iOS zooms into fields with text under 16px, so fields stay at 16px on phones
+   and other touch screens. */
+@media (max-width: 760px), (pointer: coarse) {
+  input[type=search], input.field, input[type=text], input[type=number], input[type=time], select, textarea { font-size: 16px; }
+}
 @media (max-width: 760px) {
   .shellwrap { padding: 0; }
   .shellpanel { width: 100%; height: 100%; border: 0; border-radius: 0; }
-  .shellpanel header { padding-top: 12px; padding-bottom: 12px; }
+  .shellpanel header { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: 12px; }
   .shellpanel header h1 { font-size: 16px; }
-  .shellbar { padding: 8px 12px; }
+  .shellbar { padding: 8px max(12px, env(safe-area-inset-left)); }
+  .term { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 }
 @media (max-width: 760px) {
-  .drawer header { padding-top: 12px; padding-bottom: 12px; }
+  /* Notches and the home indicator: keep content out from under them. */
+  header, main { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+  header.hero { padding-top: max(10px, env(safe-area-inset-top)); padding-bottom: 10px; flex-wrap: nowrap; }
+
+  /* Touch targets: at least 40px tall. */
+  button, select, .more summary { min-height: 40px; }
+  button.pkgbadge { min-height: 0; }
+  .pill, .typeseg button { min-height: 36px; }
+  header.hero .hbtn, header.hero .conn summary.hbtn { width: 40px; height: 40px; padding: 0; position: relative; }
+  .xbtn { width: 40px; height: 40px; }
+
+  /* The details panel: full screen, its buttons along the bottom within thumb reach. */
+  .drawer header { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: 12px; }
   .drawer header h1 { font-size: 16px; }
   .drawer .body { padding: 14px 12px; }
-  .dactions { display: grid; grid-template-columns: 1fr 1fr; }
-  .dactions button { padding: 8px 10px; }
-  .dactions button[data-job] { grid-column: 1 / -1; }
+  .dfoot { order: 3; padding: 10px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); border-top: 1px solid var(--border); background: var(--panel); box-shadow: 0 -4px 16px rgba(0,0,0,.06); }
+  .dactions { flex-wrap: nowrap; }
+  .dactions > button { flex: 1 1 auto; min-width: 0; padding: 8px 10px; }
+  .dactions .more { flex: none; margin-left: auto; }
+  .more summary { width: 44px; justify-content: center; padding: 0; }
+  .more summary .hlabel { display: none; }
+  .more .pop { top: auto; bottom: calc(100% + 8px); }
+  .more .pop button { min-height: 44px; }
   .jobrow .jobwhen { display: block; }
+  .jobrow .jobwhen::before { content: none; }
   .setgrid { grid-template-columns: 1fr; gap: 4px; }
   .setgrid > :nth-child(even) { margin-bottom: 10px; }
   .seg.wide button { padding: 6px 4px; }
-  .jobrow .jobwhen::before { content: none; }
-  header, main { padding-left: 12px; padding-right: 12px; }
-  header.hero { padding-top: 10px; padding-bottom: 10px; flex-wrap: nowrap; }
-  header.hero .brand img { width: 28px; height: 28px; border-radius: 7px; }
-  header.hero h1 { font-size: 16px; }
-  /* Narrow header: logo, update badge, status dot, then the buttons. */
+
+  /* Dialogs become sheets along the bottom. */
+  dialog { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 92dvh; border: 0; border-top: 1px solid var(--border); border-radius: 16px 16px 0 0;
+    padding: 18px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  dialog .actions[style*="flex-end"] > button { flex: 1; }
+
+  /* Narrow header: logo, update badge, then status, activity and menu. */
+  header.hero .brand img { width: 30px; height: 30px; border-radius: 8px; }
   header.hero h1 { display: none; }
-  .conn-short { display: none !important; }
   header.hero .hbtn .hlabel { display: none; }
-  header.hero .hbtn, header.hero .conn summary.hbtn { width: 32px; padding: 0; }
+  header.hero .hbtn .count { position: absolute; top: -5px; right: -5px; }
   .selfupdate { font-size: 11px; padding: 1px 7px; }
   .selfupdate .lbl-long { display: none; }
   .selfupdate .lbl-short { display: inline; }
   .activity .row { grid-template-columns: minmax(0, 1fr) auto; }
   .activity .when { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
   header.hero .actions { flex-wrap: nowrap; gap: 6px; }
-  .conn-long { display: none; }
-  .conn-short { display: inline; }
+  .conn-long, .conn-short { display: none !important; }
+  .conn .pop { right: 0; left: auto; min-width: 260px; }
+  .conn .pop .scanrow.only-mobile { display: flex !important; flex-direction: column; align-items: stretch; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .conn .pop .scanrow .scaninfo { white-space: normal; font-size: 12px; }
 
-  .conn .pop { right: 0; left: auto; min-width: 240px; }
-  main { padding-top: 6px; }
-  /* Filter pills: one row that scrolls sideways. Scrolling clips overflow on
+  main { padding-top: 8px; }
+  /* Status pills: one row that scrolls sideways. Scrolling clips overflow on
      both axes, so leave room for the active ring. */
-  .pills { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 6px; padding: 4px 12px; scrollbar-width: none; }
-  .pillgroup { flex-wrap: nowrap; }
-  .typeseg { flex: none; }
-  .typeseg button { padding: 2px 9px; white-space: nowrap; }
+  .pills { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 4px; padding: 4px 12px; scrollbar-width: none; }
   .pills::-webkit-scrollbar { display: none; }
-  .pill { flex: none; padding: 3px 10px; white-space: nowrap; }
-  .toolbar { gap: 6px; margin-bottom: 8px; }
-  input[type=search] { width: 100%; order: -1; }
+  .pillgroup { flex-wrap: nowrap; }
+  .pill { flex: none; padding: 3px 12px; white-space: nowrap; }
+
+  /* One row: search, filter, select, Update all. The scan line only shows with news. */
+  .toolbar { flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .toolbar input[type=search] { flex: 1 1 0; width: auto; min-width: 0; height: 40px; }
   .toolbar .spacer { display: none; }
-  .scanbar { flex-basis: 100%; margin-left: 0; }
-  .scaninfo { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-  .scanbar button { padding: 4px 10px; font-size: 13px; }
-  .bar.scanprogress { width: 48px; }
-  /* Rows as compact cards: name + time, app, packages, actions. */
+  .scanbar { display: none; order: 5; flex-basis: 100%; margin-left: 0; }
+  .scanbar.news { display: flex; }
+  .scaninfo { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .bar.scanprogress { width: 64px; }
+  #updateall { height: 40px; }
+
+  /* Rows as cards:
+       ● name                    node
+       app → new version
+       pending  security         [Update]
+     Tapping a card opens Details; while selecting, it picks the card. */
   thead { display: none; }
   .tablewrap { overflow: visible; }
   table, tbody { display: block; width: 100%; }
-  /* Each card: name and scan time, then a line of node, auto, uptime and tags,
-     then app, packages and actions. Whichever columns are hidden just drop out. */
-  tbody tr { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 3px; padding: 8px 10px 8px 38px; border-bottom: 1px solid var(--border); }
-  tbody tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; margin-top: -3px; }
-  tbody tr.empty { display: block; padding: 8px 10px; }
+  tbody tr { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 4px; padding: 11px 12px; border-bottom: 1px solid var(--border);
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  tbody tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; margin-top: -4px; }
+  tbody tr:not(.empty):active { background: color-mix(in srgb, var(--accent-soft) 50%, transparent); }
+  tbody tr.empty { display: block; padding: 12px; }
+  tbody tr.empty::after { content: none; }
   /* Cards: tint the whole card, not each cell (the cells are separate blocks). */
   tbody tr td, tbody tr:hover td, tbody tr.selected td { background: transparent; }
   tbody tr.selected { background: var(--accent-soft); }
-  tbody tr.empty::after { content: none; }
   td { display: block; border: 0; padding: 0; min-width: 0; }
-  td.c-select { position: absolute; left: 10px; top: 8px; }
+  td.off { display: block; }
+  td.c-select { display: none; }
+  table.selecting tbody tr { padding-left: 46px; }
+  table.selecting td.c-select { display: flex; align-items: center; position: absolute; left: 0; top: 0; bottom: 0; width: 46px; justify-content: center; }
+  table.selecting td.c-select input { width: 20px; height: 20px; }
   td.c-container { order: 1; flex: 1 1 0; }
-  td.c-scanned { order: 2; margin-left: auto; font-size: 11px; }
-  td.c-node, td.c-auto, td.c-uptime, td.c-tags { order: 4; font-size: 11px; }
-  td.c-app { order: 5; flex-basis: 100%; font-size: 13px; }
-  td.c-packages { order: 6; flex-basis: 100%; }
-  td.c-actions { order: 7; flex-basis: 100%; padding-top: 3px; }
+  .name { font-size: 15px; }
+  td.c-node { order: 2; font-size: 12px; }
+  td.c-node .badge.node, tr.selected td.c-node .badge.node { background: none; padding: 0; margin: 0; color: var(--muted); font-size: 12px; font-weight: 400; }
+  td.c-scanned { display: none; }
+  td.c-scanned.scanning { display: block; order: 2; font-size: 12px; }
+  td.c-tags, td.c-uptime, td.c-auto, td.c-tags.off, td.c-uptime.off, td.c-auto.off { display: none; }
+  td.c-auto.paused { display: block; order: 6; }
+  td.c-app { order: 4; flex-basis: 100%; font-size: 13px; }
+  td.c-packages { order: 6; flex: 1 1 0; }
+  td.c-actions { order: 7; flex: none; margin-left: auto; }
+  td.c-actions .actions { flex-wrap: nowrap; }
+  td .actions button { min-height: 36px; padding: 4px 14px; }
   tbody td:empty { display: none; }
   .ctinfo { display: none; }
-  .colpick .pop { left: auto; right: 0; }
+  .clamp { -webkit-line-clamp: 1; line-clamp: 1; }
   .only-mobile { display: inline-flex !important; }
   .hide-mobile { display: none !important; }
   td:has(> .dash:only-child) { display: none; }
   .comp { white-space: normal; }
-  td .actions button { padding: 3px 9px; font-size: 12px; }
   .badge { font-size: 11px; padding: 1px 7px; }
-  .pager { font-size: 12px; }
+
+  /* "Show more" instead of pages. */
+  .pager { flex-direction: column; align-items: stretch; text-align: center; gap: 8px; }
+  #more { width: 100%; }
+
+  /* The selection bar: along the bottom, full width. */
+  .bulk { left: 0; right: 0; bottom: 0; transform: none; max-width: none; border-radius: 16px 16px 0 0; border-width: 1px 0 0;
+    display: none; grid-template-columns: 1fr 1fr; grid-template-areas: "count done" "snap snap" "app os" "auto auto"; gap: 8px;
+    padding: 12px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+  .bulk.show { display: grid; }
+  #bulkcount { grid-area: count; align-self: center; font-weight: 600; }
+  #bulkclear { grid-area: done; justify-self: end; }
+  .bulk label.check { grid-area: snap; }
+  #bulkapp { grid-area: app; }
+  #bulkos { grid-area: os; }
+  #bulkauto { grid-area: auto; }
+  body:has(.bulk.show) main { padding-bottom: 230px; }
+
   .pkgt { display: block; }
   .pkgr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "n n n k" "i x a a" "s s s s"; border-top: 1px solid var(--border); padding: 6px 10px; column-gap: 6px; }
   .pkgr.pkgh + .pkgr { border-top: 0; }

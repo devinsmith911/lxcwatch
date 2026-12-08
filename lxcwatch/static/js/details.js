@@ -1,5 +1,5 @@
 // The container details panel in the drawer.
-import { AUTO_POLICIES, Ext, KIND_LABEL, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
+import { AUTO_POLICIES, Ext, Icon, KIND_LABEL, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
 import { attempt, openDetails, openJob, refresh, runJob, setAutoPolicy, startUpdate } from "./actions.js";
 import { openReleaseUpgrade, openSettings, openSnapshot } from "./dialogs.js";
 import { openShell } from "./shell.js";
@@ -77,7 +77,7 @@ const CHANGE = {
   patch: ["patch", "", "Same upstream version: a packaging, bug or security fix."],
   version: ["new version", "warn", "A newer upstream version."],
 };
-const PKG_FILTER_AT = 20;
+const PKG_FILTER_AT = 20, PKG_FIRST = 6;
 
 // The new version, with the part it shares with the installed one muted.
 function NewVersion({ p }) {
@@ -105,16 +105,19 @@ function Packages({ dr, c }) {
   let rows = [...c.packages].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const q = (dr.pkgFilter || "").trim().toLowerCase();
   if (q) rows = rows.filter(p => p.name.toLowerCase().includes(q) || (p.source || "").toLowerCase().includes(q));
+  // Long lists start short: security updates come first, so they're in view.
+  const all = dr.pkgAll || q || rows.length <= PKG_FIRST + 2;
   const counts = ["version", "new"].map(k => [k, c.packages.filter(p => pkgChange(p) === k).length]).filter(([, n]) => n);
   return html`
     <div class="pkgsum small">
       ${c.pkg_security > 0 && html`<span class="badge bad">${c.pkg_security} security</span>`}
       ${counts.map(([k, n]) => html`<span class=${`badge ${CHANGE[k][1]}`} key=${k}>${n} ${CHANGE[k][0]}</span>`)}
       <span class="spacer"></span>
-      ${c.packages.length > PKG_FILTER_AT && html`<input type="search" placeholder="Filter packages" aria-label="Filter packages" value=${dr.pkgFilter || ""}
+      ${all && c.packages.length > PKG_FILTER_AT && html`<input type="search" placeholder="Filter packages" aria-label="Filter packages" value=${dr.pkgFilter || ""}
         onInput=${e => { dr.pkgFilter = e.target.value; update(); }} />`}
     </div>
-    ${rows.length ? html`<${PkgTable} rows=${rows} />` : html`<p class="muted small">No packages match “${dr.pkgFilter}”.</p>`}`;
+    ${rows.length ? html`<${PkgTable} rows=${all ? rows : rows.slice(0, PKG_FIRST)} />` : html`<p class="muted small">No packages match “${dr.pkgFilter}”.</p>`}
+    ${!all && html`<button class="showall" onClick=${() => { dr.pkgAll = true; update(); }}>Show all ${rows.length} packages</button>`}`;
 }
 
 // Docker compose apps, one block per project.
@@ -221,6 +224,36 @@ function restart(vmid) {
   runJob(`/api/containers/${vmid}/restart`, vmid);
 }
 
+// The buttons, pinned to the bottom of the panel on phones (drawer.js places
+// them). Only the most useful one is primary: the app update, else the package
+// update, else a restart when one is needed. An update restarts the container
+// itself when needed, so Restart only joins them when it's the main action.
+// While a job runs, its log replaces the update buttons. The rest is under More.
+export function DetailsActions({ dr }) {
+  const c = state.data.containers.find(x => x.vmid === dr.vmid);
+  if (!c) return null;
+  const running = c.status === "running", busy = !!c.job;
+  const main = c.outdated && canAppUpdate(c) ? "app" : c.pkg_count && c.pkgmgr ? "os" : c.restart_needed ? "restart" : null;
+  const cls = k => main === k ? "primary" : "";
+  const shell = state.data.shell && !isVM(c);
+  const restartBtn = html`<button disabled=${!running || busy} class=${cls("restart")} onClick=${() => restart(c.vmid)}>Restart</button>`;
+  const restartOut = main === "restart" && !busy;
+  return html`<div class="dactions">
+      ${busy ? html`<button class="primary" data-job=${c.job} onClick=${() => openJob(c.job, c.vmid)}>Live log</button>` : html`
+        ${canAppUpdate(c) && html`<button disabled=${!running} class=${cls("app")} onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>`}
+        ${c.pkgmgr && html`<button disabled=${!running} class=${cls("os")} onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>`}
+        ${restartOut && restartBtn}`}
+      <details class="more" id="dmore">
+        <summary class="morebtn" aria-label="More actions" title="More actions"><${Icon}><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><//><span class="hlabel">More</span></summary>
+        <div class="pop" onClick=${e => { if (e.target.closest("button")) e.currentTarget.parentNode.open = false; }}>
+          ${!restartOut && restartBtn}
+          <button disabled=${c.scanning || !running} onClick=${() => rescan(c)}>${c.scanning ? "Scanning…" : "Rescan"}</button>
+          ${shell && html`<button disabled=${!running} title=${running ? "Open a root shell in this container" : "Start the container first"} onClick=${() => openShell(c.vmid)}>Shell</button>`}
+        </div>
+      </details>
+    </div>`;
+}
+
 export function Details({ dr }) {
   const c = state.data.containers.find(x => x.vmid === dr.vmid);
   if (!c) return null;
@@ -228,14 +261,6 @@ export function Details({ dr }) {
   const missing = c.components.filter(x => x.missing_version);
   const own = c.components.filter(x => x.source !== "compose");
   return html`
-    <div class="dactions">
-      <button disabled=${!running || busy || !canAppUpdate(c)} class=${c.outdated ? "primary" : ""} onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>
-      <button disabled=${!running || busy || !c.pkgmgr} class=${c.pkg_count ? "primary" : ""} onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>
-      <button disabled=${!running || busy} class=${c.restart_needed ? "primary" : ""} onClick=${() => restart(c.vmid)}>Restart</button>
-      <button disabled=${c.scanning || !running} onClick=${() => rescan(c)}>${c.scanning ? "Scanning…" : "Rescan"}</button>
-      ${state.data.shell && !isVM(c) && html`<button disabled=${!running} title=${running ? "Open a root shell in this container" : "Start the container first"} onClick=${() => openShell(c.vmid)}>Shell</button>`}
-      ${c.job && html`<button data-job=${c.job} onClick=${() => openJob(c.job, c.vmid)}>Live log</button>`}
-    </div>
     <${Uptime} c=${c} />
     ${c.error && html`<p class="err">${c.error}</p>`}
     <h3>App versions</h3>

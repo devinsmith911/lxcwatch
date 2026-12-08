@@ -2,6 +2,7 @@
 import { Icon, ago, api, html, state, store, stored, update } from "./core.js";
 import { openActivity } from "./actions.js";
 import { openNotifications, openSettings } from "./dialogs.js";
+import { ScanInfo, scanNow } from "./table.js";
 
 const THEMES = ["system", "light", "dark"];
 let theme = stored("theme", "system");
@@ -65,9 +66,15 @@ function Connection() {
       ${conn.error && html`<div class="err small">${conn.error}</div>`}
       ${conn.nodes.length > 0 && html`<hr style="border:0;border-top:1px solid var(--border)" />`}
       ${conn.nodes.map(n => html`<div key=${n.name}><span><span class="dot ${n.online ? "ok" : "bad"}"></span> ${n.name}${n.local && html` <span class="muted small">(entry)</span>`}</span><span class="muted">${n.address}</span></div>`)}
+      <${ScanRow} />
     </div>
   </details>`;
 }
+
+// Phones have no room for the scan line above the list, so it lives here.
+const ScanRow = () => html`<div class="scanrow only-mobile">
+  <${ScanInfo} id="scaninfo-m" />
+  <button id="scanbtn-m" disabled=${!!state.data?.scan.running} onClick=${scanNow}>Scan now</button></div>`;
 
 const ThemeButton = ({ value, label, title, children }) => html`
   <button class=${theme === value ? "on" : ""} title=${title} onClick=${() => setTheme(value)}><${Icon}>${children}<//>${label}</button>`;
@@ -111,7 +118,10 @@ function AccessBadge() {
   return html`<span id="accessbadge" class="hbtn accessbadge" hidden=${!email} title=${email ? `Signed in as ${email} through Cloudflare Access` : undefined}><${Icon}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/><//><span class="hlabel">Cloudflare Access</span></span>`;
 }
 
-export const Header = () => html`<header class="hero">
+export const Header = () => {
+  // Jobs running now, as a count on the Activity button.
+  const running = state.data?.containers.filter(c => c.job).length || 0;
+  return html`<header class="hero">
   <div class="brand">
     <img src="/icon.svg" alt="" width="36" height="36" />
     <h1>lxcwatch</h1>
@@ -120,7 +130,8 @@ export const Header = () => html`<header class="hero">
   <div class="actions">
     <${AccessBadge} />
     <${Connection} />
-    <button id="activitybtn" class="hbtn" title="Activity: recent jobs across all containers" onClick=${openActivity}><${Icon}><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/><//><span class="hlabel">Activity</span></button>
+    <button id="activitybtn" class="hbtn" title="Activity: recent jobs across all containers" onClick=${openActivity}><${Icon}><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/><//><span class="hlabel">Activity</span>${running > 0 && html`<span class="count" aria-label="${running} running">${running}</span>`}</button>
     <${Menu} />
   </div>
 </header>`;
+};

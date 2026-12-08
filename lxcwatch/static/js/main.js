@@ -20,7 +20,7 @@ draw();
 
 // Clicking elsewhere closes the popovers.
 document.addEventListener("click", e => {
-  for (const id of ["conn", "menu", "columns"]) {
+  for (const id of ["conn", "menu", "columns", "dmore"]) {
     const el = document.querySelector(`#${id}`);
     if (el && !e.target.closest(`#${id}`)) el.open = false;
   }

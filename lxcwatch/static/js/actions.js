@@ -18,15 +18,39 @@ export async function refresh() {
 // Runs an API call for a button, reporting a failure rather than throwing.
 export const attempt = fn => fn().catch(e => alert(e.message));
 
+// ---- The back button closes what's open ----
+// Each open layer (the drawer, a dialog, the shell) adds one history entry, whose
+// state is how many layers were open. Going back closes layers down to that
+// number. Closing one from the page takes its entry back off.
+const layers = [], closers = {};
+export function layerOpened(name, close) {
+  closers[name] = close;
+  if (layers.includes(name)) return;
+  layers.push(name);
+  history.pushState({ lxcwatchLayers: layers.length }, "");
+}
+export function layerClosed(name) {
+  const i = layers.lastIndexOf(name);
+  if (i < 0) return;
+  layers.splice(i, 1);
+  history.back();
+}
+addEventListener("popstate", e => {
+  const keep = e.state?.lxcwatchLayers || 0;
+  while (layers.length > keep) closers[layers.pop()]?.();
+});
+
 // ---- Dialogs: main.js renders state.dialog; the promise resolves when it closes ----
 let dialogKey = 0;
 export const openDialog = (type, props = {}) => new Promise(resolve => {
   state.dialog = { type, props, key: ++dialogKey, resolve };
+  layerOpened("dialog", () => document.querySelector("dialog[open]")?.close());
   update();
 });
 export function dialogClosed(value) {
   const d = state.dialog;
   state.dialog = null;
+  layerClosed("dialog");
   update();
   d?.resolve(value);
 }
@@ -36,12 +60,14 @@ let drawerKey = 0;
 function openDrawer(drawer) {
   state.drawer?.stop?.();
   state.drawer = { ...drawer, key: ++drawerKey };
+  layerOpened("drawer", closeDrawer);
   update();
   return state.drawer;
 }
 export function closeDrawer() {
   state.drawer?.stop?.();
   state.drawer = null;
+  layerClosed("drawer");
   update();
 }
 
@@ -86,6 +112,7 @@ export async function startUpdate(kind, vmids) {
     const started = Object.entries(r.jobs);
     if (started.length === 1) openJob(started[0][1], Number(started[0][0]));
     state.selected.clear();
+    state.selecting = false;
     await refresh();
   } catch (e) { alert(e.message); }
 }

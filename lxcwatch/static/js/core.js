@@ -23,6 +23,7 @@ export const COLUMNS = [
   ["scanned", "Scanned", true],
 ];
 export const DEFAULT_COLUMNS = COLUMNS.filter(([, , on]) => on).map(([k]) => k);
+export const SHOW_STEP = 20;
 function storedColumns() {
   const v = stored("columns", null);
   return Array.isArray(v) ? v.filter(k => COLUMNS.some(([c]) => c === k)) : DEFAULT_COLUMNS;
@@ -43,12 +44,19 @@ export const state = {
   bulkSnapshot: false, batchStopping: false, activityFilter: "all",
   guestType: ["all", "lxc", "qemu"].includes(stored("guestType", "all")) ? stored("guestType", "all") : "all",
   pkgPop: null,  // the package popover: {vmid, pinned, below, above, left}
+  selecting: false,  // phones: cards show checkboxes, and a tap selects instead of opening Details
+  showCount: SHOW_STEP,  // phones: how many cards to show before "Show more"
 };
 
 // Views read `state` directly; call update() after changing it.
 let redraw = () => {};
 export const onUpdate = fn => { redraw = fn; };
 export const update = () => redraw();
+
+// Phone width: the table becomes cards. Matches the CSS breakpoint.
+const narrowQuery = matchMedia("(max-width: 760px)");
+export const narrow = () => narrowQuery.matches;
+narrowQuery.addEventListener("change", () => { if (!narrow()) state.selecting = false; update(); });
 
 function toLogin() {
   location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);

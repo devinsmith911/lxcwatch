@@ -1,6 +1,7 @@
 // A root shell in a container, in a terminal over the page. xterm.js is only
 // loaded the first time one opens.
 import { Icon, container, html, state, update, useEffect, useRef, useState } from "./core.js";
+import { layerClosed, layerOpened } from "./actions.js";
 
 let xterm = null;
 function loadTerminal() {
@@ -19,10 +20,12 @@ function loadTerminal() {
 let shellKey = 0;
 export function openShell(vmid) {
   state.shell = { vmid, key: ++shellKey };
+  layerOpened("shell", closeShell);
   update();
 }
 export function closeShell() {
   state.shell = null;
+  layerClosed("shell");
   update();
 }
 

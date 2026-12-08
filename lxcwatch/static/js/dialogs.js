@@ -4,7 +4,7 @@ import { attempt, dialogClosed, openDialog, openJob, refresh } from "./actions.j
 
 // A native <dialog>. The form's button value says what happened: "cancel" closes
 // it, anything else calls onOk(close), which closes it with a result when done.
-function Modal({ id, onOk, onOpen, children }) {
+export function Modal({ id, onOk, onOpen, children }) {
   const dlg = useRef(), result = useRef(null);
   useLayoutEffect(() => { dlg.current.showModal(); onOpen?.(); }, []);
   const close = value => { result.current = value; dlg.current.close(); };
@@ -359,7 +359,8 @@ export async function openReleaseUpgrade(c) {
   } catch (e) { alert(e.message); }
 }
 
-const DIALOGS = { confirm: Confirm, all: UpdateAll, settings: Settings, notifications: Notifications, auto: AutoBulk, snapshot: Snapshot, release: ReleaseUpgrade };
+// table.js adds the phones' filter sheet.
+export const DIALOGS = { confirm: Confirm, all: UpdateAll, settings: Settings, notifications: Notifications, auto: AutoBulk, snapshot: Snapshot, release: ReleaseUpgrade };
 
 export function Dialogs() {
   const d = state.dialog;
