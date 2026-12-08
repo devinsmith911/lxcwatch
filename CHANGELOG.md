@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.1.0 (2026-12-08)
 
 ### Changed
 - Pending packages in a container's details are now a table: the installed version, the version that replaces it (with the changed part highlighted), what kind of change it is (a patch to the same version, a new version, or a newly installed package) and which repository it comes from, such as `stable-security`. Security updates are listed first. Containers with more than 20 pending packages get a filter box.
