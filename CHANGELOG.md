@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.2.0 (2026-12-08)
 
 ### Changed
 - Click or tap anywhere on a container's row to open its details. The separate Details button is gone, and each row now has at most one update button: Update app when there's an app update (the app update installs package updates too), otherwise Update packages. Rows are shorter as a result, and long errors are cut to two lines in the table (one on phones). The full text is in the details.
