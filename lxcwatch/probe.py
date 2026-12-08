@@ -82,8 +82,21 @@ if command -v apt-get >/dev/null 2>&1; then
     if ($3 ~ /^\[/) { old=$3; gsub(/\[|\]/, "", old); new=$4 }
     gsub(/[()]/, "", new)
     sec = ($0 ~ /[Ss]ecurity/) ? 1 : 0
-    print "pkg:" name " " old " " new " " sec
+    # Where the new version comes from, e.g. "Debian:13.1/stable, Debian-Security:13/stable-security".
+    src = ""
+    if (match($0, /\([^)]*\)/)) {
+      src = substr($0, RSTART + 1, RLENGTH - 2)
+      sub(/^[^ ]+ */, "", src); sub(/ *\[[A-Za-z0-9_, -]*\]$/, "", src)
+    }
+    print "pkg:" name " " old " " new " " sec (src != "" ? " " src : "")
   }'
+  # Held packages don't show up above; list the ones with a newer version.
+  h=$(apt-mark showhold 2>/dev/null)
+  if [ -n "$h" ]; then
+    apt-cache policy $h 2>/dev/null | awk '/^[^ ].*:$/ { n = $0; sub(/:$/, "", n); i = "" }
+      $1 == "Installed:" { i = $2 }
+      $1 == "Candidate:" && i != "" && i != "(none)" && $2 != "(none)" && $2 != i { print "heldpkg:" n " " i " " $2 }'
+  fi
   # Apps installed with apt have no ~/.<app> version file. Report installed
   # packages from vendor repos (any whose Release file isn't Debian's or
   # Ubuntu's, so local mirrors still count as the distro), and packages named
@@ -117,7 +130,11 @@ elif command -v apk >/dev/null 2>&1; then
     out=$(apk update -q 2>&1) || echo "pkg_refresh_failed=1"
     printf '%s\n' "$out" | grep -E '^(WARNING|ERROR):' | head -n 20 | cut -c1-600 | sed 's/^/pkgwarn:/'
   fi
-  apk version -l '<' 2>/dev/null | awk 'NR>1 && NF>=3 { print "pkg:" $1 " - " $3 " 0" }'
+  # "musl-1.2.4-r2  <  1.2.5-r0": the first column is the name and installed version.
+  apk version -l '<' 2>/dev/null | awk 'NR>1 && NF>=3 {
+    name = $1; old = "-"
+    if (match(name, /-[0-9][^-]*-r[0-9]+$/)) { old = substr(name, RSTART + 1); name = substr(name, 1, RSTART - 1) }
+    print "pkg:" name " " old " " $3 " 0" }'
 else
   echo "pkgmgr=unknown"
 fi
@@ -199,6 +216,26 @@ def refresh_errors(warnings: list[str]) -> list[dict]:
     return [{"repo": r, "reason": why} for r, why in out.items()]
 
 
+DISTRO_ORIGINS = {"Debian", "Debian Backports", "Debian-Security", "Ubuntu", "UbuntuESM", "UbuntuESMApps"}
+
+
+def package_source(text: str) -> str | None:
+    """A short label for where an apt update comes from.
+
+    apt prints "Origin:Version/Archive, ..." (e.g. "Debian:13.1/stable,
+    Debian-Security:13/stable-security"). The distro's own repos are named by
+    archive (stable-security, noble-updates); vendor repos by their origin.
+    """
+    out: list[str] = []
+    for item in text.split(", "):
+        left, _, archive = item.strip().rpartition("/")
+        origin = left.partition(":")[0]
+        label = archive if origin in DISTRO_ORIGINS and archive else origin or archive
+        if label and label not in out:
+            out.append(label)
+    return ", ".join(out) or None
+
+
 def parse_probe(text: str) -> dict:
     info: dict = {
         "os": None,
@@ -220,6 +257,7 @@ def parse_probe(text: str) -> dict:
         "os_codename": None,
         "disk_free_kb": None,
         "held": [],
+        "held_upgrades": [],  # [{name, from, to}] held packages with a newer version
         "usr_unmerged": False,
         "apt_sources": [],  # [{file, line}]
         "script_app": None,  # APP="..." from a ct script embedded as /usr/bin/update
@@ -282,14 +320,19 @@ def parse_probe(text: str) -> dict:
                 if fail["file"] == name:
                     fail["errinfo"].append(text)
         elif line.startswith("pkg:"):
-            parts = line[4:].split()
+            parts = line[4:].split(None, 4)
             if len(parts) >= 3:
                 info["packages"].append({
                     "name": parts[0],
                     "from": None if parts[1] == "-" else parts[1],
                     "to": parts[2],
                     "security": len(parts) > 3 and parts[3] == "1",
+                    "source": package_source(parts[4]) if len(parts) > 4 else None,
                 })
+        elif line.startswith("heldpkg:"):
+            parts = line[8:].split()
+            if len(parts) == 3:
+                info["held_upgrades"].append({"name": parts[0], "from": parts[1], "to": parts[2]})
         elif "=" in line:
             key, _, value = line.partition("=")
             if key == "stale_procs":

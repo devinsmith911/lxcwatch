@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Pending packages in a container's details are now a table: the installed version, the version that replaces it (with the changed part highlighted), what kind of change it is (a patch to the same version, a new version, or a newly installed package) and which repository it comes from, such as `stable-security`. Security updates are listed first. Containers with more than 20 pending packages get a filter box.
+- Held packages (`apt-mark hold`) that have a newer version are now listed below the pending packages, so you can see what updates will leave alone.
+
+### Fixed
+- On Alpine containers, pending packages showed the installed version as part of the package name. The name and installed version are now shown separately.
+
 ## 3.0.3 (2026-12-07)
 
 ### Fixed

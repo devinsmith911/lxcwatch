@@ -121,5 +121,22 @@ export const appPending = c => c.status === "running" && canAppUpdate(c) && c.ou
 export const osPending = c => c.status === "running" && c.pkgmgr && c.pkg_count > 0;
 export const container = vmid => state.data.containers.find(c => c.vmid === vmid);
 
+// How many leading characters of `to` it shares with `from`, backed up so a
+// number isn't split: 2.41-12 → 2.41-12+deb13u1 gives 7.
+export function sharedPrefix(from, to) {
+  let n = 0;
+  while (n < from.length && n < to.length && from[n] === to[n]) n++;
+  while (n > 0 && /[0-9a-z]/i.test(to[n - 1]) && /[0-9a-z]/i.test(to[n] || "")) n--;
+  return n;
+}
+
+// The upstream part of a package version: no epoch (1:), packaging revision
+// (-2, -r3) or stable/rebuild suffix (+deb13u1, +b1).
+const upstreamOf = v => v.replace(/^\d+:/, "").replace(/-[^-]*$/, "").replace(/[+~](deb\d+u\d+|b\d+)$/, "");
+
+// What kind of change a package update is: "new" (not installed yet), "patch"
+// (same upstream version, a packaging or security fix) or "version".
+export const pkgChange = p => !p.from ? "new" : upstreamOf(p.from) === upstreamOf(p.to) ? "patch" : "version";
+
 export const Ext = ({ href, class: cls = "ext", children, title }) => html`<a class=${cls} href=${href} target="_blank" rel="noopener" title=${title}>${children}</a>`;
 export const Icon = ({ children }) => html`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${children}</svg>`;

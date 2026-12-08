@@ -1,5 +1,5 @@
 // The main view: filter pills, toolbar, batch progress, the container table and paging.
-import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, Ext, KIND_LABEL, STEP_BADGE, ago, api, canAppUpdate, duration, html, isUnknown, isVM, needsUpdate, notScript, post, problem, retired, rowState, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
+import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, Ext, KIND_LABEL, STEP_BADGE, ago, api, canAppUpdate, duration, html, isUnknown, isVM, needsUpdate, notScript, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
 import { attempt, openDetails, openDialog, openJob, refresh, setAutoPolicy, startUpdate } from "./actions.js";
 import { openUpdateAll } from "./dialogs.js";
 
@@ -420,10 +420,7 @@ export function closePkgs() {
 // 2.41-12 → 2.41-12+deb13u1 shows as 2.41-12 (muted) +deb13u1.
 function PkgVersion({ x }) {
   if (!x.from) return html`<span class="ver" title="New package, ${x.to}"><span class="badge">new</span> ${x.to}</span>`;
-  let n = 0;
-  while (n < x.from.length && n < x.to.length && x.from[n] === x.to[n]) n++;
-  // Don't split a number: back up to the start of the run of digits.
-  while (n > 0 && /[0-9a-z]/i.test(x.to[n - 1]) && /[0-9a-z]/i.test(x.to[n] || "")) n--;
+  const n = sharedPrefix(x.from, x.to);
   return html`<span class="ver" title="${x.from} → ${x.to}"><span class="same">${x.to.slice(0, n)}</span><b>${x.to.slice(n)}</b></span>`;
 }
 

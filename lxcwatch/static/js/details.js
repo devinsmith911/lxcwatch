@@ -1,5 +1,5 @@
 // The container details panel in the drawer.
-import { AUTO_POLICIES, Ext, KIND_LABEL, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, post, retired, state, update } from "./core.js";
+import { AUTO_POLICIES, Ext, KIND_LABEL, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
 import { attempt, openDetails, openJob, refresh, runJob, setAutoPolicy, startUpdate } from "./actions.js";
 import { openReleaseUpgrade, openSettings, openSnapshot } from "./dialogs.js";
 import { openShell } from "./shell.js";
@@ -69,6 +69,52 @@ function Component({ dr, x }) {
     ${links.length > 0 && html`<div class="links">${links}</div>`}
     ${compose && x.state === "unknown" && x.error && html`<div class="err small">${x.error}</div>`}
     ${notes && html`<${ReleaseNotes} dr=${dr} x=${x} />`}</div>`;
+}
+
+// ---- Pending packages: what's installed, what replaces it, and from where ----
+const CHANGE = {
+  new: ["new", "info", "Not installed yet: another update needs it."],
+  patch: ["patch", "", "Same upstream version: a packaging, bug or security fix."],
+  version: ["new version", "warn", "A newer upstream version."],
+};
+const PKG_FILTER_AT = 20;
+
+// The new version, with the part it shares with the installed one muted.
+function NewVersion({ p }) {
+  const n = p.from ? sharedPrefix(p.from, p.to) : 0;
+  return html`<span class="same">${p.to.slice(0, n)}</span><b>${p.to.slice(n)}</b>`;
+}
+
+function PkgTable({ rows, held }) {
+  return html`<div class="pkgt" role="table">
+    <div class="pkgr pkgh" role="row"><span role="columnheader">Package</span><span role="columnheader">Installed</span><span class="arrow"></span><span role="columnheader">Available</span><span role="columnheader">Change</span><span role="columnheader">Source</span></div>
+    ${rows.map(p => {
+      const [label, cls, why] = CHANGE[pkgChange(p)];
+      return html`<div key=${p.name} class=${`pkgr${p.security ? " sec" : ""}`} role="row">
+        <span class="n" role="cell">${p.name}${p.security && html` <span class="badge bad">security</span>`}${held && html` <span class="badge">held</span>`}</span>
+        <span class="i" role="cell">${p.from || html`<span class="muted">—</span>`}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+        <span class="a" role="cell"><${NewVersion} p=${p} /></span>
+        <span class="k" role="cell"><span class=${`badge ${cls}`} title=${why}>${label}</span></span>
+        <span class="s muted" role="cell">${p.source || ""}</span></div>`;
+    })}</div>`;
+}
+
+function Packages({ dr, c }) {
+  const rank = p => (p.security ? 0 : 2) + (p.from ? 0 : 1);
+  let rows = [...c.packages].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const q = (dr.pkgFilter || "").trim().toLowerCase();
+  if (q) rows = rows.filter(p => p.name.toLowerCase().includes(q) || (p.source || "").toLowerCase().includes(q));
+  const counts = ["version", "new"].map(k => [k, c.packages.filter(p => pkgChange(p) === k).length]).filter(([, n]) => n);
+  return html`
+    <div class="pkgsum small">
+      ${c.pkg_security > 0 && html`<span class="badge bad">${c.pkg_security} security</span>`}
+      ${counts.map(([k, n]) => html`<span class=${`badge ${CHANGE[k][1]}`} key=${k}>${n} ${CHANGE[k][0]}</span>`)}
+      <span class="spacer"></span>
+      ${c.packages.length > PKG_FILTER_AT && html`<input type="search" placeholder="Filter packages" aria-label="Filter packages" value=${dr.pkgFilter || ""}
+        onInput=${e => { dr.pkgFilter = e.target.value; update(); }} />`}
+    </div>
+    ${rows.length ? html`<${PkgTable} rows=${rows} />` : html`<p class="muted small">No packages match “${dr.pkgFilter}”.</p>`}`;
 }
 
 // Docker compose apps, one block per project.
@@ -212,7 +258,9 @@ export function Details({ dr }) {
       <div class="muted" style="margin-top:4px">Runs pre-checks first. Switches the official Debian sources, upgrades every package and restarts the container.</div></div>`}
     <h3>Pending packages (${c.pkg_count})</h3>
     ${c.pkg_stale && html`<${Stale} c=${c} />`}
-    ${c.packages.length ? html`<div class="pkgs">${c.packages.map(p => html`<div key=${p.name}>${p.security ? "⚠ " : ""}${p.name} ${p.from || ""} → ${p.to}</div>`)}</div>` : html`<p class="muted">No pending packages.</p>`}
+    ${c.packages.length ? html`<${Packages} dr=${dr} c=${c} />` : html`<p class="muted">No pending packages.</p>`}
+    ${c.held_upgrades?.length > 0 && html`<p class="small muted" style="margin:12px 0 6px"><b>Held back (${c.held_upgrades.length}).</b> These have newer versions but are held with <code>apt-mark hold</code>, so updates leave them alone.</p>
+      <${PkgTable} rows=${c.held_upgrades} held />`}
     <h3>Automatic updates</h3>
     <${AutoPanel} c=${c} />
     <div class="sectionhead"><h3>Snapshots</h3><button disabled=${busy} onClick=${() => openSnapshot(c)}>Take snapshot</button></div>

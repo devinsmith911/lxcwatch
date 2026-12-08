@@ -296,6 +296,7 @@ def _summary(ct: dict, policies: dict[int, dict] | None = None, last_run: dict |
         "pkg_count": len(pkgs),
         "pkg_security": sum(1 for p in pkgs if p["security"]),
         "pkgmgr": info.get("pkgmgr"),
+        "held_upgrades": info.get("held_upgrades", []),
         "lxcwatch_host": bool(info.get("lxcwatch_host")),
         "auto": {
             "policy": pol.get("policy", "off"),

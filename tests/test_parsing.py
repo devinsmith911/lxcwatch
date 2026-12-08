@@ -7,7 +7,7 @@ import time
 import pytest
 
 from lxcwatch.jobs import MARK, clean_line, node_script
-from lxcwatch.probe import parse_probe, probe_script
+from lxcwatch.probe import PROBE, parse_probe, probe_script
 from lxcwatch.upstream import Check, build_components, deb_upstream_version, package_components, parse_checks, strip_v
 
 HERE = os.path.dirname(__file__)
@@ -100,10 +100,44 @@ probe_ok=1
     info = parse_probe(out)
     assert info["script"] == "paperless-ngx"
     assert info["versions"] == {"/root/.paperless": "2.14.0"}
-    assert info["packages"][0] == {"name": "libssl3t64", "from": "3.5.1-1", "to": "3.5.1-1+deb13u1", "security": True}
+    assert info["packages"][0] == {"name": "libssl3t64", "from": "3.5.1-1", "to": "3.5.1-1+deb13u1", "security": True, "source": None}
     assert info["packages"][1]["from"] is None
     assert info["reboot_required"] and info["probe_ok"]
     assert parse_probe("garbage")["probe_ok"] is False
+
+
+def test_package_sources_and_held():
+    info = parse_probe("pkg:libc6 2.41-12 2.41-12+deb13u1 1 Debian:13.1/stable, Debian-Security:13/stable-security\n"
+                       "pkg:cloudflared 2025.9.0 2025.9.1 0 cloudflared:cloudflared/any\n"
+                       "pkg:curl 8.5.0-2ubuntu10.6 8.5.0-2ubuntu10.7 1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security\n"
+                       "pkg:foo 1 2 0 Debian Backports:13-backports/trixie-backports\n"
+                       "heldpkg:docker-ce 5:28.1.1-1~debian.13~trixie 5:28.2.0-1~debian.13~trixie\n"
+                       "held=docker-ce\n")
+    assert [p["source"] for p in info["packages"]] == ["stable, stable-security", "cloudflared", "noble-updates, noble-security", "trixie-backports"]
+    assert info["held_upgrades"] == [{"name": "docker-ce", "from": "5:28.1.1-1~debian.13~trixie", "to": "5:28.2.0-1~debian.13~trixie"}]
+    assert info["held"] == ["docker-ce"]
+
+
+def _probe_awk(marker: str) -> str:
+    """The awk program in PROBE that follows `marker`, up to its closing quote."""
+    rest = PROBE.split(marker, 1)[1]
+    start = rest.index("awk '") + 5
+    return rest[start:rest.index("'", start)]
+
+
+@pytest.mark.parametrize("marker,lines,want", [
+    ("dist-upgrade", "Inst libssl3t64 [3.5.1-1] (3.5.1-1+deb13u1 Debian-Security:13/stable-security [amd64])\n"
+                     "Inst newpkg (1.0 Debian:13.1/stable [all])\n"
+                     "Conf libssl3t64 (3.5.1-1+deb13u1 Debian-Security:13/stable-security [amd64])\n",
+     ["pkg:libssl3t64 3.5.1-1 3.5.1-1+deb13u1 1 Debian-Security:13/stable-security", "pkg:newpkg - 1.0 0 Debian:13.1/stable"]),
+    ("apk version", "Installed:                                Available:\n"
+                    "musl-1.2.5-r9                           < 1.2.5-r10\n"
+                    "py3-charset-normalizer-3.4.0-r0         < 3.4.1-r0\n",
+     ["pkg:musl 1.2.5-r9 1.2.5-r10 0", "pkg:py3-charset-normalizer 3.4.0-r0 3.4.1-r0 0"]),
+])
+def test_probe_package_awk(marker, lines, want):
+    r = subprocess.run(["awk", _probe_awk(marker)], input=lines, capture_output=True, text=True, check=True)
+    assert r.stdout.splitlines() == want
 
 
 def test_clean_line_strips_ansi_and_spinners():

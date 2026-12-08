@@ -269,7 +269,22 @@ dialog h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; lett
 .seg button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .autobox { margin-top: 8px; }
 .autobox > * + * { margin-top: 8px; }
-.pkgs { columns: 2; font: 12px ui-monospace, Menlo, monospace; }
+/* Pending packages in the details panel: one grid, rows laid out with display: contents. */
+.pkgsum { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 8px; }
+.pkgsum:not(:has(> *)) { display: none; }
+.pkgsum .spacer { flex: 1; }
+.pkgsum input[type=search] { width: 200px; }
+.pkgt { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, .9fr); border: 1px solid var(--border); border-radius: 6px; font-size: 13px; overflow: hidden; }
+.pkgr { display: contents; }
+.pkgr > * { padding: 5px 10px 5px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; min-width: 0; }
+.pkgr > :first-child { padding-left: 10px; }
+.pkgr.pkgh > * { border-top: 0; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--chip); }
+.pkgr.sec > * { background: color-mix(in srgb, var(--bad) 7%, transparent); }
+.pkgr .i, .pkgr .a { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pkgr .a .same { color: var(--muted); }
+.pkgr .a b { font-weight: 600; }
+.pkgr .k .badge { margin: 0; }
+.pkgr .s { font-size: 12px; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 a.ext::after { content: " ↗"; font-size: .85em; }
@@ -374,7 +389,20 @@ a.ext::after { content: " ↗"; font-size: .85em; }
   td .actions button { padding: 3px 9px; font-size: 12px; }
   .badge { font-size: 11px; padding: 1px 7px; }
   .pager { font-size: 12px; }
-  .pkgs { columns: 1; }
+  .pkgt { display: block; }
+  .pkgr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "n n n k" "i x a a" "s s s s"; border-top: 1px solid var(--border); padding: 6px 10px; column-gap: 6px; }
+  .pkgr.pkgh + .pkgr { border-top: 0; }
+  .pkgr > *, .pkgr > :first-child { padding: 0; border-top: 0; background: none !important; }
+  .pkgr.sec { background: color-mix(in srgb, var(--bad) 7%, transparent); }
+  .pkgr.pkgh { display: none; }
+  .pkgr .n { grid-area: n; font-weight: 500; }
+  .pkgr .k { grid-area: k; justify-self: end; }
+  .pkgr .i { grid-area: i; }
+  .pkgr .arrow { grid-area: x; }
+  .pkgr .a { grid-area: a; }
+  .pkgr .s { grid-area: s; }
+  .pkgr .s:empty { display: none; }
+  .pkgsum input[type=search] { width: 100%; }
 }
 #app { display: contents; }
 .compose .sectionhead { margin: 12px 0 6px; }
