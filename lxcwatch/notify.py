@@ -147,7 +147,7 @@ def collect(cfg: Config, db: DB) -> tuple[list[dict], list[str]]:
         disk, key = disk_state(info, cfg.disk_min_free_mb), f"{ct['vmid']}:disklow"
         if disk and disk["level"] == "low":
             if not db.was_notified(key):
-                lines.append({"text": f"{label}: only {disk['free_kb'] // 1024} MB free on /, so updates are paused there",
+                lines.append({"text": f"{label}: only {disk['free_kb'] // 1024} MB free on {disk['mount']}, so updates are paused there",
                               "url": None, "vmid": ct["vmid"], "alert": True})
                 keys.append(key)
         elif disk:

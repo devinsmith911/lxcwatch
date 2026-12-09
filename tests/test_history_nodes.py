@@ -64,7 +64,7 @@ def test_history_job_window_and_db(tmp_path):
 
 def test_disk_state():
     info = parse_probe("disk=10000000 4000000\nprobe_ok=1\n")
-    assert disk_state(info, 500) == {"total_kb": 10000000, "free_kb": 4000000, "used_pct": 60, "level": "ok"}
+    assert disk_state(info, 500) == {"total_kb": 10000000, "free_kb": 4000000, "used_pct": 60, "level": "ok", "mount": "/"}
     assert disk_state({"disk_total_kb": 10000000, "disk_free_kb": 900000}, 500)["level"] == "warn"  # 91% full
     assert disk_state({"disk_total_kb": 100000000, "disk_free_kb": 800000}, 500)["level"] == "warn"  # under 1 GB
     assert disk_state({"disk_total_kb": 10000000, "disk_free_kb": 400000}, 500)["level"] == "low"
@@ -153,3 +153,12 @@ def test_jobs_refuse_full_disk_and_node_conflicts(tmp_path):
         j.start(102, "os", False)
     with pytest.raises(JobError, match="not found"):
         j.start_node("pve9")
+
+
+def test_disk_line_names_its_mount():
+    from lxcwatch.probe import parse_probe
+    info = parse_probe("probe_ok=1\ndisk=2005460 1500000 /var\n")
+    assert (info["disk_total_kb"], info["disk_free_kb"], info["disk_mount"]) == (2005460, 1500000, "/var")
+    assert disk_state(info, 500)["mount"] == "/var"
+    old = parse_probe("probe_ok=1\ndisk=2005460 1500000\n")  # before the mount was reported
+    assert disk_state(old, 500)["mount"] == "/"

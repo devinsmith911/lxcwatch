@@ -127,8 +127,7 @@ else
   echo "pkgmgr=unknown"
 fi
 if [ -f /var/run/reboot-required ]; then echo "reboot_required=1"; fi
-# Size and free space of /, in KB: a full disk is the usual way updates break.
-df -Pk / 2>/dev/null | awk 'NR==2 { print "disk=" $2 " " $4 }'
+__DISK__
 # lxcwatch itself runs here (deb or install.sh): automatic updates treat it carefully.
 if [ -d /opt/lxcwatch/venv ]; then echo "lxcwatch_host=1"; fi
 stale=$(__STALE__)
@@ -146,6 +145,16 @@ echo "probe_ok=1"
 """
 
 # Pending apt updates as "pkg:<name> <installed or -> <new> <security 0/1> [<source>]".
+# Size and free space in KB of the fullest writable one of /, /usr and /var:
+# a full disk is the usual way updates break. Read-only mounts are skipped:
+# image-based systems (Home Assistant OS, Fedora CoreOS) have a read-only /
+# that always shows 0 free, while their updates write somewhere else. With
+# every one read-only, nothing is printed and the disk isn't checked.
+DISK = r"""df -Pk / /usr /var 2>/dev/null | awk '
+  BEGIN { while ((getline l < "/proc/mounts") > 0) { split(l, f, " "); ro[f[2]] = (f[4] ~ /(^|,)ro(,|$)/) } }
+  NR > 1 && !seen[$6]++ && !ro[$6] && (n == 0 || $4 + 0 < free) { n = 1; total = $2; free = $4 + 0; at = $6 }
+  END { if (n) print "disk=" total " " free " " at }'"""
+
 APT_PENDING = r"""  apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '/^Inst /{
     name=$2; old="-"; new=$3
     if ($3 ~ /^\[/) { old=$3; gsub(/\[|\]/, "", old); new=$4 }
@@ -175,13 +184,13 @@ kn=$(proxmox-boot-tool kernel list 2>/dev/null | awk '/^Pinned kernel:/ { getlin
 if [ -n "$kn" ] && [ "$kn" != "$kr" ]; then echo "kernel_installed=$kn"; fi
 if [ -f /var/run/reboot-required ]; then echo "reboot_required=1"; fi
 echo "uptime=$(cut -d. -f1 /proc/uptime)"
-df -Pk / 2>/dev/null | awk 'NR==2 { print "disk=" $2 " " $4 }'
+__DISK__
 if command -v apt-get >/dev/null 2>&1; then
   echo "pkgmgr=apt"
 __APT_PENDING__
 fi
 echo "probe_ok=1"
-""".replace("__APT_PENDING__", APT_PENDING)
+""".replace("__APT_PENDING__", APT_PENDING).replace("__DISK__", DISK)
 
 
 def parse_node(text: str) -> dict:
@@ -192,7 +201,7 @@ def parse_node(text: str) -> dict:
     return {"os": info["os"], "pve": extra.get("pve") or None, "kernel": info["kernel"],
             "kernel_installed": info["kernel_installed"], "reboot_required": info["reboot_required"],
             "uptime": int(up) if up.isdigit() else None, "pkgmgr": info["pkgmgr"], "packages": info["packages"],
-            "disk_total_kb": info["disk_total_kb"], "disk_free_kb": info["disk_free_kb"], "probe_ok": info["probe_ok"]}
+            "disk_total_kb": info["disk_total_kb"], "disk_free_kb": info["disk_free_kb"], "disk_mount": info.get("disk_mount"), "probe_ok": info["probe_ok"]}
 
 
 # Docker: every container (compose labels say which project and service it
@@ -223,7 +232,7 @@ KERNEL_CHECK = r"""kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V 2>
 
 def probe_script(refresh: bool, guest: str = "lxc") -> str:
     return (PROBE.replace("__REFRESH__", "1" if refresh else "0").replace("__GUEST__", guest).replace("__STALE__", STALE_PROCS)
-            .replace("__DEBIAN__", PROBE_DEBIAN).replace("__APT_PENDING__", APT_PENDING).replace("__DOCKER__", PROBE_DOCKER.replace("__T__", '{{"\\t"}}')))
+            .replace("__DEBIAN__", PROBE_DEBIAN).replace("__APT_PENDING__", APT_PENDING).replace("__DISK__", DISK).replace("__DOCKER__", PROBE_DOCKER.replace("__T__", '{{"\\t"}}')))
 
 
 # "W: Failed to fetch <url>  <reason>" (apt) and "WARNING: fetching <url>: <reason>" (apk).
@@ -290,7 +299,7 @@ def disk_state(info: dict, min_free_mb: int) -> dict | None:
         return None
     used = round(100 * (total - free) / total)
     level = "low" if free < min_free_mb * 1024 else "warn" if used >= DISK_WARN_PCT or free < DISK_WARN_FREE_MB * 1024 else "ok"
-    return {"total_kb": total, "free_kb": free, "used_pct": used, "level": level}
+    return {"total_kb": total, "free_kb": free, "used_pct": used, "level": level, "mount": info.get("disk_mount") or "/"}
 
 
 def parse_probe(text: str) -> dict:
@@ -398,9 +407,10 @@ def parse_probe(text: str) -> dict:
             elif key == "held":
                 info["held"] = value.split()
             elif key == "disk":
-                total, _, free = value.partition(" ")
+                total, free, at = (value.split(" ", 2) + ["", ""])[:3]
                 if total.isdigit() and free.isdigit():
                     info["disk_total_kb"], info["disk_free_kb"] = int(total), int(free)
+                    info["disk_mount"] = at or "/"
             elif key == "disk_free_kb":
                 info["disk_free_kb"] = int(value) if value.isdigit() else None
             elif key == "usr_unmerged":

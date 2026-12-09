@@ -170,7 +170,7 @@ def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now:
             skip("package lists couldn't be refreshed")
             continue
         if (c.get("disk") or {}).get("level") == "low":
-            skip(f"only {c['disk']['free_kb'] // 1024} MB free on /")
+            skip(f"only {c['disk']['free_kb'] // 1024} MB free on {c['disk'].get('mount', '/')}")
             continue
         own = bool(c.get("lxcwatch_host"))
         mine: list[dict] = []

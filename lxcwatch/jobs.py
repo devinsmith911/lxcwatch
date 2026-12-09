@@ -342,7 +342,7 @@ class Jobs:
         # Updates need room to unpack. Restarts, snapshots and rollbacks don't, and help recover.
         disk = disk_state(row["info"] or {}, self.cfg.disk_min_free_mb) if kind in ("app", "os", "release") else None
         if disk and disk["level"] == "low":
-            raise JobError(f"{who} has only {disk['free_kb'] // 1024} MB free on /, below the "
+            raise JobError(f"{who} has only {disk['free_kb'] // 1024} MB free on {disk['mount']}, below the "
                            f"{self.cfg.disk_min_free_mb} MB an update needs; free some space and rescan")
         run_script, compose = app_plan(row["info"] or {}) if kind == "app" else (False, [])
         if kind == "app" and not (run_script or compose):

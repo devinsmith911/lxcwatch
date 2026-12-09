@@ -84,32 +84,48 @@ function Grip({ c, rows, order, setOrder, list }) {
     next.splice(j, 0, next.splice(i, 1)[0]);
     setOrder(mergeOrder(order, next));
   };
+  // While dragging nothing re-renders: the row follows the pointer, the others
+  // slide out of its way, and the new order is saved on release.
   const drag = e => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const grip = e.currentTarget;
+    const grip = e.currentTarget, box = list.current, els = [...box.querySelectorAll(".pickrow")];
+    const me = els.indexOf(grip.closest(".pickrow"));
+    if (me < 0) return;
     grip.setPointerCapture(e.pointerId);
-    list.current.classList.add("dragging");
-    const move = ev => {
-      // Near the list's top or bottom edge, scroll it, so a row can go anywhere.
-      const box = list.current.getBoundingClientRect();
-      if (ev.clientY < box.top + 24) list.current.scrollTop -= 12;
-      else if (ev.clientY > box.bottom - 24) list.current.scrollTop += 12;
-      const rects = [...list.current.querySelectorAll(".pickrow")].map(r => r.getBoundingClientRect());
-      const j = rects.findIndex(r => ev.clientY < r.top + r.height / 2);
-      const cur = [...list.current.querySelectorAll(".pickrow")].findIndex(r => r.dataset.vmid === String(c.vmid));
-      const to = j < 0 ? rects.length - 1 : j > cur ? j - 1 : j;
-      if (to !== cur) {
-        const now = [...list.current.querySelectorAll(".pickrow")].map(r => Number(r.dataset.vmid));
-        now.splice(to, 0, now.splice(cur, 1)[0]);
-        setOrder(o => mergeOrder(o, now));
-      }
+    const tops = els.map(r => r.offsetTop), hs = els.map(r => r.offsetHeight);
+    const yIn = y => y - box.getBoundingClientRect().top + box.scrollTop;
+    const start = yIn(e.clientY), mid = tops[me] + hs[me] / 2;
+    let lastY = e.clientY, to = me, raf = 0;
+    box.classList.add("dragging");
+    els[me].classList.add("lifted");
+    const place = () => {
+      const dy = yIn(lastY) - start, centre = mid + dy;
+      to = 0;
+      els.forEach((_, k) => { if (k !== me && tops[k] + hs[k] / 2 < centre) to++; });
+      els.forEach((r, k) => {
+        if (k === me) r.style.transform = `translateY(${dy}px)`;
+        else r.style.transform = k > me && k <= to ? `translateY(${-hs[me]}px)` : k < me && k >= to ? `translateY(${hs[me]}px)` : "";
+      });
     };
+    // Near the list's top or bottom edge, keep scrolling while the pointer stays there.
+    const tick = () => {
+      const r = box.getBoundingClientRect();
+      const v = lastY < r.top + 32 ? -8 : lastY > r.bottom - 32 ? 8 : 0;
+      if (v) { box.scrollTop += v; place(); }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const move = ev => { lastY = ev.clientY; place(); };
     const done = () => {
+      cancelAnimationFrame(raf);
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", done);
       grip.removeEventListener("pointercancel", done);
-      list.current?.classList.remove("dragging");
+      box.classList.remove("dragging");
+      els[me].classList.remove("lifted");
+      els.forEach(r => { r.style.transform = ""; });
+      if (to !== me) moveTo(to);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", done);

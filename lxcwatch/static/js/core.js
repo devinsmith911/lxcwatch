@@ -152,8 +152,8 @@ export const fmtKB = kb => kb >= 1024 * 1024 * 10 ? `${Math.round(kb / 1024 / 10
 
 // A badge when / is getting full (warn) or too full to update (low).
 export const DiskBadge = ({ d }) => !d || d.level === "ok" ? null : d.level === "low"
-  ? html`<span class="badge bad" title="Only ${fmtKB(d.free_kb)} free on /. Updates are refused until there's more room.">disk full · ${fmtKB(d.free_kb)} free</span>`
-  : html`<span class="badge warn" title="${fmtKB(d.free_kb)} free of ${fmtKB(d.total_kb)} on /">disk ${d.used_pct}% full</span>`;
+  ? html`<span class="badge bad" title="Only ${fmtKB(d.free_kb)} free on ${d.mount || "/"}. Updates are refused until there's more room.">disk full · ${fmtKB(d.free_kb)} free</span>`
+  : html`<span class="badge warn" title="${fmtKB(d.free_kb)} free of ${fmtKB(d.total_kb)} on ${d.mount || "/"}">disk ${d.used_pct}% full</span>`;
 
 export const Ext = ({ href, class: cls = "ext", children, title }) => html`<a class=${cls} href=${href} target="_blank" rel="noopener" title=${title}>${children}</a>`;
 export const Icon = ({ children }) => html`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${children}</svg>`;

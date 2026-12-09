@@ -524,6 +524,10 @@ a.ext::after { content: " ↗"; font-size: .85em; }
 .grip svg { width: 10px; height: 16px; fill: currentColor; }
 .grip:hover:not(:disabled), .grip:focus-visible { color: var(--accent); background: var(--accent-soft); outline: none; }
 .picklist.dragging, .picklist.dragging * { cursor: grabbing; user-select: none; }
+.picklist .pickrow { position: relative; }
+.picklist.dragging .pickrow { transition: transform .15s ease; }
+.picklist.dragging .pickrow.lifted { transition: none; z-index: 2; box-shadow: 0 6px 18px rgba(0,0,0,.18); border-radius: 6px; }
+#alldlg { width: min(640px, calc(100% - 32px)); max-width: min(640px, calc(100% - 32px)); }
 .allfoot { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .linkbtn { all: unset; color: var(--accent); cursor: pointer; font-size: 12px; }
 .linkbtn:hover, .linkbtn:focus-visible { text-decoration: underline; }
@@ -569,3 +573,4 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
 .diskbar > .bad { background: var(--bad); }
 .allfoot .linkbtn { flex: none; white-space: nowrap; }
 .picklist .pickrow.full label { opacity: .5; cursor: default; }
+@media (max-width: 760px) { #alldlg { width: 100%; max-width: 100%; } }

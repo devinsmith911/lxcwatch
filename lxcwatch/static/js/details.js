@@ -34,7 +34,7 @@ function Uptime({ c }) {
 export function diskFact(d) {
   if (!d) return null;
   const tone = d.level === "low" ? "bad" : d.level === "warn" ? "warn" : "ok";
-  return ["Disk", html`<span class="diskfact" id="disk"><span>${fmtKB(d.free_kb)} free <span class="muted">of ${fmtKB(d.total_kb)}</span></span>
+  return [d.mount && d.mount !== "/" ? `Disk (${d.mount})` : "Disk", html`<span class="diskfact" id="disk"><span>${fmtKB(d.free_kb)} free <span class="muted">of ${fmtKB(d.total_kb)}</span></span>
     <span class="diskbar" title=${`${d.used_pct}% used`}><span class=${tone} style=${`width:${Math.min(100, Math.max(0, d.used_pct))}%`}></span></span></span>`];
 }
 
@@ -288,7 +288,7 @@ export function DetailsActions({ dr }) {
   const c = state.data.containers.find(x => x.vmid === dr.vmid);
   if (!c) return null;
   const running = c.status === "running", busy = !!c.job;
-  const full = diskLow(c), fullWhy = full ? `Only ${fmtKB(c.disk.free_kb)} free on /: free some space, then rescan` : undefined;
+  const full = diskLow(c), fullWhy = full ? `Only ${fmtKB(c.disk.free_kb)} free on ${c.disk.mount || "/"}: free some space, then rescan` : undefined;
   const main = full ? null : c.outdated && canAppUpdate(c) ? "app" : c.pkg_count && c.pkgmgr ? "os" : c.restart_needed ? "restart" : null;
   const cls = k => main === k ? "primary" : "";
   const shell = state.data.shell && !isVM(c);
