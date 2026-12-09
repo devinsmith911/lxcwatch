@@ -6,6 +6,7 @@
 - Search matches more: app and script names, the OS and docker compose projects as well as names, IDs, nodes and tags. Several words narrow it down (for example `pve1 debian`). It has a clear button, Escape clears it, and `/` jumps to it. When the status pills or filters hide every match, the list says so and offers to show the matches in all guests.
 - On phones, search is an icon that opens into the whole toolbar row, Scan now is a refresh icon beside it (turning while a scan runs), and the Guests | Nodes switch sits below them. The lxcwatch name is back in the header.
 - Rounded corners are consistent across buttons, inputs, tables, cards and dialogs.
+- A cleaner guest table on wide screens: a card with a light header row, plain column names, rows centred vertically with more room, softer dividers, and names that no longer wrap under their badges.
 - After a restart or upgrade, the dashboard shows the cluster, its nodes and the connection status as last seen, instead of "connecting" and an empty Nodes view until the next scan. lxcwatch also checks the cluster right after starting, so they are current within seconds.
 - The dashboard reloads itself after lxcwatch is upgraded, so a page left open, or added to the home screen on a phone, no longer keeps running the old version.
 

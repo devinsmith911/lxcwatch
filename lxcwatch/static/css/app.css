@@ -627,3 +627,35 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
   .toolbar.searching > :not(.search):not(#searchcancel):not(.scanbar) { display: none !important; }
   .toolbar.searching #searchcancel { flex: none; padding: 0 4px; height: 40px; display: inline-flex; align-items: center; font-size: 15px; }
 }
+
+/* The guest table on wide screens: a card with a soft header band, roomier
+   rows centred vertically, quieter dividers and a clear hover. Phones keep
+   their own card layout above. */
+@media (min-width: 761px) {
+  .tablewrap { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 1px 2px rgba(20, 24, 40, .04), 0 4px 16px rgba(20, 24, 40, .04); }
+  .tablewrap table { border: 0; border-radius: 0; background: transparent; }
+  th { font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--muted); background: color-mix(in srgb, var(--bg) 60%, var(--panel)); padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th.c-select, td.c-select { padding-left: 16px; padding-right: 4px; }
+  td { padding: 10px 12px; vertical-align: middle; border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.c-select input, th.c-select input { accent-color: var(--accent); width: 15px; height: 15px; vertical-align: middle; }
+  td.c-actions { padding-right: 16px; }
+  .name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: 14px; }
+  .name .badge { margin: 0; }
+  .name .dot { margin-right: 3px; }
+  .ctinfo { margin-top: 2px; padding-left: 18px; white-space: nowrap; }
+  table:not(.sized) td.c-container { min-width: 200px; }
+  table:not(.sized) td.c-container .clamp { max-width: 260px; }
+  td.c-app .comp.wrap { white-space: normal; min-width: 220px; }
+  table:not(.sized) td.c-packages { min-width: 190px; }
+  .name { flex-wrap: nowrap; white-space: nowrap; }
+  td.c-container .clamp { padding-left: 18px; margin-top: 2px; }
+  td.c-node .badge.node { background: transparent; color: var(--text); padding: 0; font-size: 13px; }
+  td.c-packages .badge, td.c-app .badge { margin: 2px 4px 2px 0; }
+  @media (hover: hover) {
+    tbody tr:hover td { background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel)); }
+    tbody tr.selected:hover td { background: var(--accent-soft); }
+  }
+  .colgrip::after { background: transparent; }
+  th:hover .colgrip::after { background: var(--border); }
+}

@@ -518,7 +518,7 @@ function ComposeProject({ name, xs }) {
   if (out.length) {
     const what = out.length === 1 ? html`${out[0].service} ${out[0].installed} <span class="arrow">→ ${out[0].target}</span>`
       : html`<span class="arrow">${out.length} of ${xs.length} images to update</span>`;
-    return html`<div class="comp" title=${out.map(x => `${x.service}: ${x.installed} → ${x.target}`).join("\n")}>${name}${tag} ${what}</div>`;
+    return html`<div class="comp wrap" title=${out.map(x => `${x.service}: ${x.installed} → ${x.target}`).join("\n")}>${name}${tag} ${what}</div>`;
   }
   const unknown = xs.filter(x => x.state === "unknown");
   if (unknown.length) {
