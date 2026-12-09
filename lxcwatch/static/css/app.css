@@ -621,7 +621,7 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
 @media (prefers-reduced-motion: reduce) { .tbtn.spinning .ico { animation-duration: 3s; } }
 @media (max-width: 760px) {
   .viewbar { display: flex; margin-bottom: 8px; }
-  .toolbar #updateall { margin-left: auto; }
+  .toolbar #refreshbtn { margin-left: auto; }
   /* An open search takes the toolbar row to itself. */
   .toolbar.searching > :not(.search):not(#searchcancel):not(.scanbar) { display: none !important; }
   .toolbar.searching #searchcancel { flex: none; padding: 0 4px; height: 40px; display: inline-flex; align-items: center; font-size: 15px; }

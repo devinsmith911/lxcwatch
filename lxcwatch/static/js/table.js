@@ -423,7 +423,7 @@ function Empty() {
     <button type="button" id="searchclear" onClick=${() => setSearch("")}>Clear search</button></span></div>`;
 }
 
-// Phones: Scan now as an icon next to the other list tools; it turns while a scan runs.
+// Phones: Scan now as an icon beside Update all; it turns while a scan runs.
 function RefreshButton() {
   const s = state.data?.scan, running = !!s?.running;
   const label = running ? (s.progress?.total ? `Scanning ${s.progress.done} of ${s.progress.total}` : "Scanning") : "Scan all guests now";
@@ -442,13 +442,13 @@ const Toolbar = () => html`<div class=${`toolbar${searching() ? " searching" : "
     onClick=${() => openDialog("filters")}><${Icon}><path d="M4 6h16M7 12h10M10 18h4"/><//>${filtersOn() && html`<span class="ondot" aria-hidden="true"></span>`}</button>
   <button type="button" id="selectbtn" class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
     onClick=${toggleSelecting}><${Icon}><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/><//></button>
-  <${RefreshButton} />
   <span class="spacer"></span>
   <div class="scanbar${scanNews() ? " news" : ""}">
     <${ScanInfo} />
     <${ScanProgress} />
     <button id="scanbtn" class="hide-mobile" disabled=${!!state.data?.scan.running} onClick=${scanNow}>Scan now</button>
   </div>
+  <${RefreshButton} />
   ${anyPending() && html`<button id="updateall" class="primary" onClick=${openUpdateAll}>Update all</button>`}
 </div>`;
 
