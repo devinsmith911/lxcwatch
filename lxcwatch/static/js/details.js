@@ -18,8 +18,9 @@ export const fmtStarted = t => new Date(t * 1000).toLocaleString([], { dateStyle
 
 // When the container last started, and whether the last job did that.
 function Uptime({ c }) {
-  if (c.status !== "running") return html`<${Facts} items=${[["Status", c.status], diskFact(c.disk)]} />`;
-  if (!c.started_at) return html`<${Facts} items=${[diskFact(c.disk)]} />`;
+  const os = c.os && ["OS", c.os];
+  if (c.status !== "running") return html`<${Facts} items=${[["Status", c.status], diskFact(c.disk), os]} />`;
+  if (!c.started_at) return html`<${Facts} items=${[diskFact(c.disk), os]} />`;
   const j = c.last_job;
   // A restart during (or just after) the job's run counts as caused by it.
   const byJob = j && c.started_at >= j.created_at - 5 && c.started_at <= (j.finished_at || Date.now() / 1000) + 120;
@@ -27,6 +28,7 @@ function Uptime({ c }) {
     ["Uptime", duration(Date.now() / 1000 - c.started_at)],
     ["Started", html`${fmtStarted(c.started_at)}${byJob && html`<span class="badge info">by the last ${KIND_LABEL[j.kind] || j.kind}</span>`}`],
     diskFact(c.disk),
+    os,
   ]} />`;
 }
 
