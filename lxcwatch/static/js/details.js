@@ -26,7 +26,9 @@ function Uptime({ c }) {
   const byJob = j && c.started_at >= j.created_at - 5 && c.started_at <= (j.finished_at || Date.now() / 1000) + 120;
   return html`<${Facts} items=${[
     ["Uptime", duration(Date.now() / 1000 - c.started_at)],
-    ["Started", html`${fmtStarted(c.started_at)}${byJob && html`<span class="badge info">by the last ${KIND_LABEL[j.kind] || j.kind}</span>`}`],
+    // When the last job restarted it, say so: "Restarted … after the package update".
+    byJob ? ["Restarted", html`${fmtStarted(c.started_at)}<span class="factsub">${j.kind === "restart" ? "by lxcwatch" : `after the ${KIND_LABEL[j.kind] || j.kind}`}</span>`]
+      : ["Started", fmtStarted(c.started_at)],
     diskFact(c.disk),
     os,
   ]} />`;
