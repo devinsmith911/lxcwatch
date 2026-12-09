@@ -494,11 +494,6 @@ a.ext::after { content: " ↗"; font-size: .85em; }
 }
 #app { display: contents; }
 /* Proxmox nodes: a strip above the list while one needs something, and rows in the connection menu. */
-.nodestrip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 12px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-.nodestrip-label { margin-right: 2px; }
-.nodechip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; background: var(--chip); border-color: transparent; }
-.nodechip:hover:not(:disabled) { border-color: var(--accent); }
-.nodechip .badge { margin: 0; }
 .conn .pop .noderow { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 5px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
 .conn .pop .noderow:hover, .conn .pop .noderow:focus-visible { background: var(--chip); }
 .conn .pop .noderow .nodeinfo { display: inline-flex; align-items: center; gap: 6px; }
@@ -532,10 +527,6 @@ a.ext::after { content: " ↗"; font-size: .85em; }
 .linkbtn { all: unset; color: var(--accent); cursor: pointer; font-size: 12px; }
 .linkbtn:hover, .linkbtn:focus-visible { text-decoration: underline; }
 @media (max-width: 760px) {
-  .nodestrip { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 8px; padding: 6px 12px; border-radius: 0; border-width: 1px 0; scrollbar-width: none; }
-  .nodestrip::-webkit-scrollbar { display: none; }
-  .nodechip { flex: none; min-height: 36px; white-space: nowrap; }
-  .nodestrip-label { flex: none; white-space: nowrap; }
   .picklist .pickrow label { flex-direction: column; gap: 2px; }
   .picklist .pickrow label > span + span { text-align: left; padding-left: 26px; }
   .grip { width: 40px; min-height: 0; }
@@ -574,3 +565,28 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
 .allfoot .linkbtn { flex: none; white-space: nowrap; }
 .picklist .pickrow.full label { opacity: .5; cursor: default; }
 @media (max-width: 760px) { #alldlg { width: 100%; max-width: 100%; } }
+
+/* Guests | Nodes, and the Nodes view. */
+.viewseg button { position: relative; }
+.viewseg .attn { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-left: -2px; }
+.pills.viewonly { margin-bottom: 14px; }
+.nodegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.nodecard { display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.nodecard:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.nchead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nchead .namebtn { font-size: 15px; font-weight: 700; padding: 0; border: 0; background: none; color: var(--text); cursor: pointer; }
+.nchead .muted { flex-basis: 100%; padding-left: 17px; }
+.ncbadges { display: flex; flex-wrap: wrap; gap: 4px; }
+.ncbadges .badge { margin: 0; }
+.nodecard .facts { margin: 0; }
+.nodecard .facts > div { background: var(--bg); }
+.ncact { display: flex; justify-content: flex-end; margin-top: auto; }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 25%, transparent); }
+@media (max-width: 760px) {
+  .viewbar.only-mobile { display: flex !important; margin-bottom: 8px; }
+  .viewbar .viewseg, .pills.viewonly .viewseg { display: flex; flex: 1; }
+  .viewbar .viewseg button, .pills.viewonly .viewseg button { flex: 1; justify-content: center; }
+  .pills.viewonly { margin: 0 0 8px; padding: 0; overflow: visible; }
+  .nodegrid { grid-template-columns: 1fr; gap: 10px; }
+  .ncact button { flex: 1; }
+}

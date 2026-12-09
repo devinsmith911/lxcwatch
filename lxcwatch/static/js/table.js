@@ -2,7 +2,7 @@
 import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, DiskBadge, Ext, Icon, diskLow, KIND_LABEL, SHOW_STEP, STEP_BADGE, ago, appPending, canAppUpdate, duration, html, isUnknown, isVM, narrow, needsUpdate, notScript, osPending, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
 import { attempt, openDetails, openDialog, openJob, refresh, setAutoPolicy, startUpdate } from "./actions.js";
 import { DIALOGS, Modal, openUpdateAll } from "./dialogs.js";
-import { NodeStrip } from "./nodes.js";
+import { NodeList, nodeNeeds } from "./nodes.js";
 
 // How each column sorts: the value to compare, and which way the first click
 // goes. null means "nothing to show" and always sorts last, in either direction.
@@ -101,7 +101,14 @@ const GUEST_TYPES = [["all", "All"], ["lxc", "LXCs"], ["qemu", "VMs"]];
 const bothTypes = () => { const cs = state.data?.containers || []; return cs.some(isVM) && cs.some(c => !isVM(c)); };
 const ofType = c => state.guestType === "all" || !bothTypes() || (c.type || "lxc") === state.guestType;
 
+function setView(v) {
+  state.view = v;
+  store("view", v);
+  update();
+}
+
 function setGuestType(t) {
+  setView("guests");
   state.guestType = t;
   store("guestType", t);
   state.page = 1;
@@ -116,6 +123,26 @@ function TypeFilter({ cs }) {
   return html`<div class="typeseg" role="group" aria-label="Show containers or VMs">${GUEST_TYPES.map(([t, label]) => html`
     <button key=${t} type="button" class=${state.guestType === t ? "on" : undefined} aria-pressed=${String(state.guestType === t)}
       onClick=${() => setGuestType(t)}>${label}<b>${n[t]}</b></button>`)}</div>`;
+}
+
+// Guests or the Proxmox nodes themselves. On a wide screen the guest side is
+// split into All / LXCs / VMs when there are both; phones get just Guests |
+// Nodes (the LXC/VM choice is in the filter sheet). A dot on Nodes means one
+// needs something: updates, a reboot, or it's offline.
+export function ViewSwitch({ compact }) {
+  const cs = state.data?.containers, ns = state.data?.nodes;
+  if (!cs || !ns?.length) return null;
+  const guests = state.view === "guests", split = !compact && bothTypes();
+  const n = { all: cs.length, qemu: cs.filter(isVM).length };
+  n.lxc = n.all - n.qemu;
+  const attn = ns.some(nodeNeeds);
+  const seg = (key, on, label, count, click, extra) => html`<button key=${key} type="button" id=${`view-${key}`} class=${on ? "on" : undefined} aria-pressed=${String(on)}
+    onClick=${click}>${label}<b>${count}</b>${extra}</button>`;
+  return html`<div class="typeseg viewseg" role="group" aria-label="Show guests or Proxmox nodes">
+    ${split ? GUEST_TYPES.map(([t, label]) => seg(t, guests && state.guestType === t, label, n[t], () => setGuestType(t)))
+      : seg("guests", guests, "Guests", cs.filter(ofType).length, () => setView("guests"))}
+    ${seg("nodes", !guests, "Nodes", ns.length, () => setView("nodes"), attn && html`<span class="attn" title="A node needs attention" aria-label="needs attention"></span>`)}
+  </div>`;
 }
 
 function Stats() {
@@ -139,7 +166,7 @@ function Stats() {
   // Each pill filters the table; clicking the active one shows everything again.
   // Phones keep the LXC/VM switch in the filter sheet, and drop "All" (tapping
   // the active pill clears it).
-  const types = bothTypes() && html`<span class="hide-mobile typewrap"><${TypeFilter} cs=${all} /><span class="pillsep" aria-hidden="true"></span></span>`;
+  const types = html`<span class="hide-mobile typewrap"><${ViewSwitch} /><span class="pillsep" aria-hidden="true"></span></span>`;
   return html`<div class="pills" id="stats" ref=${strip}>${types}<div class="pillgroup" role="group" aria-label="Filter by status">${PILLS.map(([f, label, color]) => {
     const live = n[f] || f === "all";
     return html`<button key=${f} class="pill${live ? "" : " zero"}${state.filter === f ? " active" : ""}${f === "all" ? " hide-mobile" : ""}" aria-pressed=${String(state.filter === f)}
@@ -670,8 +697,11 @@ function Bulk() {
   </div>`;
 }
 
-export const Dashboard = () => html`<main>
-  <${NodeStrip} />
+export const Dashboard = () => state.view === "nodes" ? html`<main>
+  <div class="pills viewonly"><${ViewSwitch} compact=${narrow()} /></div>
+  <${NodeList} />
+</main>` : html`<main>
+  <div class="viewbar only-mobile"><${ViewSwitch} compact /></div>
   <${Stats} />
   <${Toolbar} />
   <${Batch} />

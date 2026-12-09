@@ -1,5 +1,5 @@
 // What the buttons do: loading data, opening the drawer and dialogs, starting jobs.
-import { api, container, post, state, store, update } from "./core.js";
+import { api, container, post, pveLabel, state, store, update } from "./core.js";
 
 export async function refresh() {
   try {
@@ -109,7 +109,7 @@ export async function openNode(name) {
   const n = nodeOf(name);
   if (!n) return closeDrawer();
   const dr = openDrawer({ type: "node", name, jobs: null, title: name,
-    sub: `Proxmox node${n.pve ? ` · ${n.pve.split(" ")[0].replace("pve-manager/", "Proxmox VE ").replace(/\/[0-9a-f]+$/, "")}` : ""}${n.kernel ? ` · kernel ${n.kernel}` : ""}` });
+    sub: `Proxmox node${n.pve ? ` · ${pveLabel(n)}` : ""}${n.kernel ? ` · kernel ${n.kernel}` : ""}` });
   try { dr.jobs = await api(`/api/jobs?node=${encodeURIComponent(name)}`); }
   catch (e) { dr.jobsError = e.message; }
   update();

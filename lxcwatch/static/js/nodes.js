@@ -1,7 +1,7 @@
-// The Proxmox nodes' own updates: a strip above the list when a node needs
-// something, and a panel per node. Nodes are only ever updated by hand, never
+// The Proxmox nodes' own updates: the Nodes view (a card per node) and a panel
+// per node. Nodes are only ever updated by hand, never
 // by Update all or automatic updates, and lxcwatch never reboots them.
-import { duration, html, jobBadge, plural, post, state, update } from "./core.js";
+import { duration, html, pveLabel, jobBadge, plural, post, state, update } from "./core.js";
 import { attempt, nodeOf, openJob, openNode, refresh, updateNode } from "./actions.js";
 import { DIALOGS, Modal } from "./dialogs.js";
 import { DiskNote, Facts, Packages, diskFact, fmtStarted } from "./details.js";
@@ -16,12 +16,31 @@ export function NodeBadges({ n }) {
   return html`${n.pkg_count > 0 && html`<span class="badge warn">${plural(n.pkg_count, "update")}</span>`}${n.pkg_security > 0 && html` <span class="badge bad">${n.pkg_security} security</span>`}${n.reboot_needed && html` <span class="badge info">reboot needed</span>`}${n.error && !n.pkg_count && html` <span class="badge bad">scan failed</span>`}`;
 }
 
-// One line above the list, only while a node has something to say.
-export function NodeStrip() {
-  const ns = (state.data?.nodes || []).filter(needsAttention);
-  if (!ns.length) return null;
-  return html`<div class="nodestrip" id="nodestrip"><span class="muted small nodestrip-label">Proxmox nodes</span>
-    ${ns.map(n => html`<button key=${n.name} type="button" class="nodechip" onClick=${() => openNode(n.name)}><b>${n.name}</b> <${NodeBadges} n=${n} /></button>`)}</div>`;
+export const nodeNeeds = n => !n.online || needsAttention(n);
+
+// The Nodes view: a card per node. The card opens the node's panel; its button
+// starts an update or shows the one running.
+export function NodeList() {
+  const ns = state.data?.nodes || [];
+  return html`<div class="nodegrid" id="nodelist">${ns.map(n => html`<${NodeCard} key=${n.name} n=${n} />`)}</div>`;
+}
+
+function NodeCard({ n }) {
+  const stop = f => e => { e.stopPropagation(); f(); };
+  const tone = !n.online || n.error ? "bad" : n.pkg_security ? "bad" : n.pkg_count || n.reboot_needed ? "warn" : "ok";
+  const fine = n.online && !n.job && !n.pkg_count && !n.reboot_needed && !n.error;
+  return html`<article class="nodecard" data-node=${n.name} onClick=${() => openNode(n.name)}>
+    <div class="nchead"><span class="dot ${tone}"></span><button type="button" class="namebtn">${n.name}</button>
+      <span class="muted small">${[pveLabel(n), n.kernel && `kernel ${n.kernel}`].filter(Boolean).join(" · ")}</span></div>
+    <div class="ncbadges">${fine ? html`<span class="badge ok">up to date</span>` : html`<${NodeBadges} n=${n} />`}</div>
+    <${Facts} items=${[
+      n.started_at && ["Uptime", duration(Date.now() / 1000 - n.started_at)],
+      diskFact(n.disk),
+    ]} />
+    ${(n.job || n.pkg_count > 0) && html`<div class="ncact">${n.job
+      ? html`<button onClick=${stop(() => openJob(n.job, null, "node", n.name))}>Live log</button>`
+      : html`<button class="primary" disabled=${!n.online} onClick=${stop(() => updateNode(n.name))}>Update packages</button>`}</div>`}
+  </article>`;
 }
 
 async function rescanNode(n) {

@@ -42,6 +42,7 @@ export const state = {
   columns: storedColumns(), colWidths: storedWidths(),
   sort: stored("sort", null),  // {key, dir} or null for the server's order
   bulkSnapshot: false, batchStopping: false, activityFilter: "all",
+  view: stored("view", "guests") === "nodes" ? "nodes" : "guests",
   guestType: ["all", "lxc", "qemu"].includes(stored("guestType", "all")) ? stored("guestType", "all") : "all",
   pkgPop: null,  // the package popover: {vmid, pinned, below, above, left}
   selecting: false,  // phones: cards show checkboxes, and a tap selects instead of opening Details
@@ -124,6 +125,9 @@ export const isUnknown = c => c.status === "running" && !notScript(c) && (!c.sca
 export const rowState = c => c.status !== "running" ? "stopped" : c.pkg_security ? "security" : needsUpdate(c) ? "outdated" : isUnknown(c) || notScript(c) || c.pkg_stale ? "unknown" : "current";
 // community-scripts reports removed scripts as state "deleted" or found: false with a message.
 export const retired = c => !!c.script_state && (c.script_state.state === "deleted" || (c.script_state.found === false && !!c.script_state.message));
+// "pve-manager/9.1.1/42db4a6c (running kernel: …)" → "Proxmox VE 9.1.1".
+export const pveLabel = n => n.pve ? n.pve.split(" ")[0].replace("pve-manager/", "Proxmox VE ").replace(/\/[0-9a-f]+$/, "") : null;
+
 export const diskLow = c => c.disk?.level === "low";
 export const problem = c => diskLow(c) || c.error || c.failures?.some(f => !f.superseded) || c.upstream_errors.length || c.components.some(x => x.pending) || retired(c) || c.last_job?.status === "failed" || c.pkg_stale;
 export const appPending = c => c.status === "running" && !diskLow(c) && canAppUpdate(c) && c.outdated > 0;
