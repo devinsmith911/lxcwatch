@@ -1,7 +1,7 @@
 // The Proxmox nodes' own updates: the Nodes view (a card per node) and a panel
 // per node. Nodes are only ever updated by hand, never
 // by Update all or automatic updates, and lxcwatch never reboots them.
-import { duration, html, narrow, pveLabel, jobBadge, plural, post, state, update } from "./core.js";
+import { duration, html, pveLabel, jobBadge, plural, post, state, update } from "./core.js";
 import { attempt, nodeOf, openJob, openNode, refresh, updateNode } from "./actions.js";
 import { DIALOGS, Modal } from "./dialogs.js";
 import { searchTerms, setSearch } from "./table.js";
@@ -22,8 +22,7 @@ export const nodeNeeds = n => !n.online || needsAttention(n);
 // The Nodes view: a card per node. The card opens the node's panel; its button
 // starts an update or shows the one running.
 export function NodeList() {
-  // Only phones show the search box in this view.
-  const ts = narrow() ? searchTerms() : [];
+  const ts = searchTerms();
   const all = state.data?.nodes || [];
   const ns = all.filter(n => { const h = [n.name, n.pve, n.kernel, n.os].filter(Boolean).join(" ").toLowerCase(); return ts.every(t => h.includes(t)); });
   if (all.length && !ns.length) return html`<div class="nodegrid" id="nodelist"><div class="nodecard emptysearch" style="cursor:default">

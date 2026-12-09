@@ -399,7 +399,7 @@ function SearchBox() {
   return html`<div class="search${state.q ? " has" : ""}">
     <span class="sicon"><${Icon}><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><//></span>
     <input type="text" id="q" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
-      placeholder=${state.view === "nodes" ? "Node name, version, kernel" : phone ? "Name, ID, node, tag, app" : "Search name, ID, node, tag, app"} aria-label="Search guests by name, ID, node, tag, app or OS"
+      placeholder=${state.view === "nodes" ? (phone ? "Node name, version, kernel" : "Search node name, version, kernel") : phone ? "Name, ID, node, tag, app" : "Search name, ID, node, tag, app"} aria-label="Search guests by name, ID, node, tag, app or OS"
       value=${state.q} onInput=${e => setSearch(e.target.value)} onKeyDown=${key} onBlur=${blur} />
     ${state.q ? html`<button type="button" class="sclear" aria-label="Clear search" title="Clear search" onMouseDown=${e => e.preventDefault()} onClick=${() => { setSearch(""); document.querySelector("#q")?.focus(); }}>
       <${Icon}><path d="M18 6 6 18M6 6l12 12"/><//></button>` : html`<kbd class="skey hide-mobile" title="Press / to search">/</kbd>`}
@@ -437,9 +437,9 @@ const searching = () => narrow() && (state.searchOpen || !!state.q);
 
 const Toolbar = () => html`<div class=${`toolbar${searching() ? " searching" : ""}`}>
   <${SearchBox} />
-  <label class="toggle chip hide-mobile"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>
-  <label class="toggle chip hide-mobile" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>
-  <span class="hide-mobile"><${ColumnPicker} /></span>
+  ${state.view !== "nodes" && html`<label class="toggle chip hide-mobile"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>`}
+  ${state.view !== "nodes" && html`<label class="toggle chip hide-mobile" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>`}
+  ${state.view !== "nodes" && html`<span class="hide-mobile"><${ColumnPicker} /></span>`}
   <button type="button" id="filterbtn" disabled=${state.view === "nodes"} class="only-mobile tbtn${filtersOn() ? " on" : ""}" aria-label=${filtersOn() ? "Filter and sort (some are on)" : "Filter and sort"} title="Filter and sort"
     onClick=${() => openDialog("filters")}><${Icon}><path d="M4 6h16M7 12h10M10 18h4"/><//>${filtersOn() && html`<span class="ondot" aria-hidden="true"></span>`}</button>
   <button type="button" id="selectbtn" disabled=${state.view === "nodes"} class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
@@ -793,12 +793,11 @@ const Guests = () => narrow() ? html`
   <${Stats} />
   <${Toolbar} />`;
 
-export const Dashboard = () => state.view === "nodes" ? narrow() ? html`<main>
-  <${Toolbar} />
-  <div class="viewbar"><${ViewSwitch} compact /></div>
-  <${NodeList} />
-</main>` : html`<main>
-  <div class="pills viewonly"><${ViewSwitch} /></div>
+// The Nodes view keeps the same toolbar (search filters the nodes), so the page
+// doesn't jump when switching.
+export const Dashboard = () => state.view === "nodes" ? html`<main>
+  ${narrow() ? html`<${Toolbar} /><div class="viewbar"><${ViewSwitch} compact /></div>`
+    : html`<div class="pills viewonly"><${ViewSwitch} /></div><${Toolbar} />`}
   <${NodeList} />
 </main>` : html`<main>
   <${Guests} />
