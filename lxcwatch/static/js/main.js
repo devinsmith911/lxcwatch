@@ -27,6 +27,12 @@ document.addEventListener("click", e => {
   if (state.pkgPop && !e.target.closest(".pkgpop, .pkgbadge")) closePkgs();
 });
 document.addEventListener("keydown", e => {
+  // "/" jumps to the search box, unless typing somewhere already.
+  if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest("input, textarea, select, [contenteditable], dialog, .xterm")) {
+    const q = document.querySelector("#q");
+    if (q) { e.preventDefault(); q.focus(); q.select(); }
+    return;
+  }
   if (e.key === "Escape" && state.pkgPop) return closePkgs();
   if (e.key === "Escape" && state.drawer && !document.querySelector("#confirm[open]")) closeDrawer();
 });

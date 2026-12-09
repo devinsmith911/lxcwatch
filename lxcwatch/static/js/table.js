@@ -50,8 +50,17 @@ function cycleSort(key) {
   else setSort(null);
 }
 
+// Everything a search can match: each word typed has to appear somewhere.
+const haystack = c => [c.vmid, c.name, c.node, ...c.tags, c.script, c.os, isVM(c) ? "vm" : "ct lxc",
+  ...c.components.map(x => x.name), ...(c.compose || []).map(p => p.name)].filter(Boolean).join(" ").toLowerCase();
+const terms = () => state.q.toLowerCase().split(/\s+/).filter(Boolean);
+const matches = (c, ts) => { const h = haystack(c); return ts.every(t => h.includes(t)); };
+
+// The filters other than the search box, so an empty result can say what's hiding matches.
+const narrowed = () => state.filter !== "all" || state.hideStopped || state.hideNonScript || (bothTypes() && state.guestType !== "all");
+
 function visible() {
-  const q = state.q.toLowerCase();
+  const ts = terms();
   return sorted(state.data.containers.filter(c => {
     if (!ofType(c)) return false;
     if (state.hideStopped && c.status !== "running") return false;
@@ -62,7 +71,7 @@ function visible() {
     if (state.filter === "packages" && !c.pkg_count) return false;
     if (state.filter === "security" && !c.pkg_security) return false;
     if (state.filter === "problems" && !problem(c)) return false;
-    if (q && ![c.vmid, c.name, c.node, ...c.tags, c.script, isVM(c) ? "vm" : "ct"].join(" ").toLowerCase().includes(q)) return false;
+    if (ts.length && !matches(c, ts)) return false;
     return true;
   }));
 }
@@ -350,8 +359,82 @@ function SortHeader({ k }) {
 // error. The rest of the time it's in the connection menu.
 const scanNews = () => !!(state.error || state.data?.scan.running || state.data?.scan.error);
 
-const Toolbar = () => html`<div class="toolbar">
-  <input type="search" id="q" placeholder=${narrow() ? "Search" : "Filter by name, ID, node, tag"} aria-label="Filter by name, ID, node or tag" value=${state.q} onInput=${e => { state.q = e.target.value; state.page = 1; update(); }} />
+export function setSearch(q) {
+  state.q = q;
+  state.page = 1;
+  state.showCount = SHOW_STEP;
+  update();
+}
+
+// Name, ID, node, tag, app, OS or compose project; several words narrow it down.
+// "/" jumps here from anywhere on the page, Escape clears it. On phones it's an
+// icon until tapped, then takes the whole toolbar row; Cancel (or leaving it
+// empty) folds it away again.
+function openSearch() {
+  state.searchOpen = true;
+  update();
+  requestAnimationFrame(() => document.querySelector("#q")?.focus());
+}
+
+function closeSearch() {
+  state.searchOpen = false;
+  setSearch("");
+}
+
+function SearchBox() {
+  const phone = narrow();
+  if (phone && !state.searchOpen && !state.q) {
+    return html`<button type="button" id="searchbtn" class="tbtn" aria-label="Search guests" title="Search guests" onClick=${openSearch}>
+      <${Icon}><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><//></button>`;
+  }
+  const key = e => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    if (phone) closeSearch();
+    else if (state.q) setSearch("");
+  };
+  const blur = () => { if (phone && !state.q) { state.searchOpen = false; update(); } };
+  return html`<div class="search${state.q ? " has" : ""}">
+    <span class="sicon"><${Icon}><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><//></span>
+    <input type="text" id="q" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
+      placeholder=${phone ? "Name, ID, node, tag, app" : "Search name, ID, node, tag, app"} aria-label="Search guests by name, ID, node, tag, app or OS"
+      value=${state.q} onInput=${e => setSearch(e.target.value)} onKeyDown=${key} onBlur=${blur} />
+    ${state.q ? html`<button type="button" class="sclear" aria-label="Clear search" title="Clear search" onMouseDown=${e => e.preventDefault()} onClick=${() => { setSearch(""); document.querySelector("#q")?.focus(); }}>
+      <${Icon}><path d="M18 6 6 18M6 6l12 12"/><//></button>` : html`<kbd class="skey hide-mobile" title="Press / to search">/</kbd>`}
+  </div>
+  ${phone && html`<button type="button" id="searchcancel" class="linkbtn" onMouseDown=${e => e.preventDefault()} onClick=${closeSearch}>Cancel</button>`}`;
+}
+
+function clearNarrowing() {
+  state.filter = "all";
+  state.hideStopped = state.hideNonScript = false;
+  store("hideStopped", false);
+  store("hideNonScript", false);
+  setGuestType("all");
+}
+
+// What to say when nothing is listed, and a way out.
+function Empty() {
+  const ts = terms();
+  if (!ts.length) return html`<span class="muted">Nothing here.</span>`;
+  const elsewhere = narrowed() ? state.data.containers.filter(c => matches(c, ts)).length : 0;
+  return html`<div class="emptysearch"><span>No guests match <b>“${state.q.trim()}”</b>${elsewhere ? " with the current filters" : ""}.</span>
+    <span class="actions">${elsewhere > 0 && html`<button type="button" id="searchall" class="primary" onClick=${clearNarrowing}>Show ${elsewhere} match${elsewhere === 1 ? "" : "es"} in all guests</button>`}
+    <button type="button" id="searchclear" onClick=${() => setSearch("")}>Clear search</button></span></div>`;
+}
+
+// Phones: Scan now as an icon next to the other list tools; it turns while a scan runs.
+function RefreshButton() {
+  const s = state.data?.scan, running = !!s?.running;
+  const label = running ? (s.progress?.total ? `Scanning ${s.progress.done} of ${s.progress.total}` : "Scanning") : "Scan all guests now";
+  return html`<button type="button" id="refreshbtn" class="only-mobile tbtn${running ? " spinning" : ""}" aria-label=${label} title=${label} disabled=${!state.data || running} onClick=${scanNow}>
+    <${Icon}><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/><//></button>`;
+}
+
+const searching = () => narrow() && (state.searchOpen || !!state.q);
+
+const Toolbar = () => html`<div class=${`toolbar${searching() ? " searching" : ""}`}>
+  <${SearchBox} />
   <label class="toggle chip hide-mobile"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>
   <label class="toggle chip hide-mobile" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>
   <span class="hide-mobile"><${ColumnPicker} /></span>
@@ -359,6 +442,7 @@ const Toolbar = () => html`<div class="toolbar">
     onClick=${() => openDialog("filters")}><${Icon}><path d="M4 6h16M7 12h10M10 18h4"/><//>${filtersOn() && html`<span class="ondot" aria-hidden="true"></span>`}</button>
   <button type="button" id="selectbtn" class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
     onClick=${toggleSelecting}><${Icon}><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/><//></button>
+  <${RefreshButton} />
   <span class="spacer"></span>
   <div class="scanbar${scanNews() ? " news" : ""}">
     <${ScanInfo} />
@@ -629,7 +713,7 @@ function Table() {
       ${state.columns.map(k => html`<${SortHeader} key=${k} k=${k} />`)}<th class="c-actions" data-col="actions"></th>
     </tr></thead>
     <tbody id="rows">${!state.data ? null : shown.length ? shown.map(c => html`<${Row} key=${c.vmid} c=${c} />`)
-      : html`<tr class="empty"><td colspan=${state.columns.length + 2} class="muted">Nothing here.</td></tr>`}</tbody>
+      : html`<tr class="empty"><td colspan=${state.columns.length + 2}><${Empty} /></td></tr>`}</tbody>
   </table></div>`;
 }
 
@@ -644,6 +728,8 @@ function Pager() {
   const { start, shown, pages } = pageOf(rows);
   const total = d?.containers.length;
   const filtered = rows.length < total ? ` (${total - rows.length} filtered out)` : "";
+  // An empty search already explains itself in the list.
+  if (d && !rows.length && state.q.trim()) return null;
   if (narrow()) {
     const more = rows.length - shown.length;
     return html`<div class="pager">
@@ -697,13 +783,19 @@ function Bulk() {
   </div>`;
 }
 
+// Phones put the toolbar (search, filters, Update all) first, then Guests | Nodes.
+const Guests = () => narrow() ? html`
+  <${Toolbar} />
+  <div class="viewbar"><${ViewSwitch} compact /></div>
+  <${Stats} />` : html`
+  <${Stats} />
+  <${Toolbar} />`;
+
 export const Dashboard = () => state.view === "nodes" ? html`<main>
   <div class="pills viewonly"><${ViewSwitch} compact=${narrow()} /></div>
   <${NodeList} />
 </main>` : html`<main>
-  <div class="viewbar only-mobile"><${ViewSwitch} compact /></div>
-  <${Stats} />
-  <${Toolbar} />
+  <${Guests} />
   <${Batch} />
   <${Table} />
   <${Pager} />
