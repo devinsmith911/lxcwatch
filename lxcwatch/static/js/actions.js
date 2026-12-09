@@ -1,10 +1,22 @@
 // What the buttons do: loading data, opening the drawer and dialogs, starting jobs.
 import { api, container, post, pveLabel, state, store, update } from "./core.js";
 
+// The server version this page's scripts came with. Home-screen apps (iOS
+// especially) keep a page alive for days, so after an upgrade the page would
+// keep running the old scripts against the new server: reload instead, once
+// nothing is open that a reload would interrupt.
+let loadedVersion = null;
+function reloadIfUpgraded(v) {
+  if (!v) return;
+  if (loadedVersion === null) loadedVersion = v;
+  else if (v !== loadedVersion && !state.drawer && !document.querySelector("dialog[open], .shellpanel")) location.reload();
+}
+
 export async function refresh() {
   try {
     state.data = await api("/api/containers");
     state.error = null;
+    reloadIfUpgraded(state.data.version);
     const ids = new Set(state.data.containers.map(c => c.vmid));
     for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
     if (state.drawer?.type === "ct" && !ids.has(state.drawer.vmid)) closeDrawer();
