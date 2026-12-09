@@ -146,13 +146,14 @@ echo "probe_ok=1"
 
 # Pending apt updates as "pkg:<name> <installed or -> <new> <security 0/1> [<source>]".
 # Size and free space in KB of /: a full disk is the usual way updates break.
-# Image-based systems (Home Assistant OS, Fedora CoreOS) have a read-only /
-# that always shows 0 free while their updates write elsewhere, so a
-# read-only / falls back to /var, then /usr. With all of them read-only,
-# nothing is printed and the disk isn't checked.
-DISK = r"""df -Pk / /var /usr 2>/dev/null | awk '
-  BEGIN { while ((getline l < "/proc/mounts") > 0) { split(l, f, " "); ro[f[2]] = (f[4] ~ /(^|,)ro(,|$)/) } }
-  NR > 1 && !n && !ro[$6] { n = 1; print "disk=" $2 " " $4 " " $6 }'"""
+# Image-based systems have a read-only / that always shows 0 free while their
+# data lives elsewhere: Home Assistant OS keeps it on /mnt/data, others on
+# /var. So a read-only / falls back to the first writable, disk-backed one of
+# /mnt/data, /var and /usr. If there's none, nothing is printed and the disk
+# isn't checked.
+DISK = r"""df -Pk / /mnt/data /var /usr 2>/dev/null | awk '
+  BEGIN { while ((getline l < "/proc/mounts") > 0) { split(l, f, " "); ro[f[2]] = (f[4] ~ /(^|,)ro(,|$)/); ram[f[2]] = (f[3] ~ /^(tmpfs|ramfs|devtmpfs)$/) } }
+  NR > 1 && !n && !ro[$6] && !ram[$6] { n = 1; print "disk=" $2 " " $4 " " $6 }'"""
 
 APT_PENDING = r"""  apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '/^Inst /{
     name=$2; old="-"; new=$3
