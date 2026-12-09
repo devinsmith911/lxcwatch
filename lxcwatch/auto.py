@@ -28,6 +28,15 @@ TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 MAX_AGE_DAYS = 60
 
 
+def load_order(db) -> list[int]:
+    """The update order from the Update all dialog: guest IDs, first to last."""
+    try:
+        order = json.loads(db.get("update_order") or "[]")
+    except ValueError:
+        return []
+    return [v for v in order if isinstance(v, int)] if isinstance(order, list) else []
+
+
 def load_settings(db) -> dict:
     saved = json.loads(db.get("auto_settings") or "{}")
     return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
@@ -111,9 +120,16 @@ def is_paused(policy: dict | None, last_success: float) -> bool:
     return bool(policy and policy.get("paused_at") and last_success <= policy["paused_at"])
 
 
+def in_order(containers: list[dict], order: list[int] | None) -> list[dict]:
+    """Containers in the saved update order; ones not in it follow, by ID."""
+    rank = {vmid: i for i, vmid in enumerate(order or [])}
+    return sorted(containers, key=lambda c: (rank.get(c["vmid"], len(rank)), c["vmid"]))
+
+
 def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now: float,
-         last_success: dict[int, float]) -> tuple[list[dict], list[dict]]:
-    """Steps to run and containers skipped (with why), for opted-in containers.
+         last_success: dict[int, float], order: list[int] | None = None) -> tuple[list[dict], list[dict]]:
+    """Steps to run and containers skipped (with why), for opted-in containers,
+    in the update order set in the Update all dialog.
 
     `containers` are the dashboard summaries (app._summary), so failures are
     already marked superseded and stale package lists flagged.
@@ -122,7 +138,7 @@ def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now:
     later: list[dict] = []  # lxcwatch's own container goes last
     skipped: list[dict] = []
     min_age = settings["min_age_days"] * 86400
-    for c in containers:
+    for c in in_order(containers, order):
         pol = policies.get(c["vmid"]) or {}
         policy = pol.get("policy", "off")
         if policy == "off":
@@ -152,6 +168,9 @@ def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now:
             continue
         if c.get("pkg_stale"):
             skip("package lists couldn't be refreshed")
+            continue
+        if (c.get("disk") or {}).get("level") == "low":
+            skip(f"only {c['disk']['free_kb'] // 1024} MB free on /")
             continue
         own = bool(c.get("lxcwatch_host"))
         mine: list[dict] = []
@@ -221,7 +240,7 @@ class AutoUpdater:
             policies = self.db.auto_policies()
             containers = self.summaries()
             last_ok = {c["vmid"]: self.db.last_success(c["vmid"]) for c in containers if c["vmid"] in policies}
-            steps, run["skipped"] = plan(containers, policies, s, time.time(), last_ok)
+            steps, run["skipped"] = plan(containers, policies, s, time.time(), last_ok, load_order(self.db))
             if steps:
                 batch = self.batches.start_plan(steps, {"kinds": ["app", "os"]}, auto=True, after_step=self._after_step)
                 await self.batches.task

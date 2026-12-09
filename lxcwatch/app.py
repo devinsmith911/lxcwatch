@@ -12,12 +12,13 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, auto, config, notify, shell
+from . import __version__, auto, config, history, notify, shell
 from .auth import ACCESS_HEADER, COOKIE, Auth
 from .batch import BatchError, Batches
 from .cluster import Cluster, stored_self_update
 from .db import DB
 from .jobs import CLEAR_FAILURES, JobError, Jobs
+from .probe import disk_state
 from .guest import exec_cmd
 from .release import HOST_CHECK, container_checks, host_checks
 from .ssh import SSH
@@ -298,6 +299,7 @@ def _summary(ct: dict, policies: dict[int, dict] | None = None, last_run: dict |
         "pkgmgr": info.get("pkgmgr"),
         "held_upgrades": info.get("held_upgrades", []),
         "lxcwatch_host": bool(info.get("lxcwatch_host")),
+        "disk": disk_state(info, cfg.disk_min_free_mb),
         "auto": {
             "policy": pol.get("policy", "off"),
             "rollback": bool(pol.get("rollback")),
@@ -326,6 +328,32 @@ def _summary(ct: dict, policies: dict[int, dict] | None = None, last_run: dict |
     }
 
 
+def node_summaries() -> list[dict]:
+    """The Proxmox nodes, with their own pending updates."""
+    scans = cluster.node_scans()
+    out = []
+    for n in cluster.node_info:
+        scan = scans.get(n["name"]) or {}
+        info = scan.get("info") or {}
+        pkgs = info.get("packages", [])
+        last = db.jobs(limit=1, node=n["name"])
+        out.append({
+            "name": n["name"], "online": n["online"], "address": n["address"],
+            "scanned_at": scan.get("scanned_at"), "error": scan.get("error"),
+            "os": info.get("os"), "pve": info.get("pve"), "kernel": info.get("kernel"),
+            "kernel_installed": info.get("kernel_installed"),
+            "reboot_needed": bool(info.get("kernel_installed") or info.get("reboot_required")),
+            "started_at": time.time() - info["uptime"] if info.get("uptime") and scan.get("scanned_at") else None,
+            "packages": pkgs, "pkg_count": len(pkgs), "pkg_security": sum(1 for p in pkgs if p["security"]),
+            "pkgmgr": info.get("pkgmgr"),
+            "disk": disk_state(info, cfg.disk_min_free_mb),
+            "scanning": n["name"] in cluster.node_scanning,
+            "job": jobs.active.get(f"node:{n['name']}"),
+            "last_job": last[0] if last else None,
+        })
+    return out
+
+
 @app.get("/api/containers")
 async def containers(request: Request):
     last = db.get("last_scan")
@@ -341,6 +369,8 @@ async def containers(request: Request):
             "next_at": next_scan_at(),
         },
         "batch": batches.current,
+        "update_order": auto.load_order(db),
+        "nodes": node_summaries(),
         "self_update": stored_self_update(db),
         "version": __version__,
         "shell": cfg.shell,
@@ -477,6 +507,17 @@ async def start_batch(req: BatchRequest):
         return batches.start(req.vmids, req.kinds, req.snapshot, req.restart, req.stop_on_failure, req.only)
     except BatchError as e:
         raise HTTPException(409, str(e))
+
+
+class OrderRequest(BaseModel):
+    vmids: list[int]
+
+
+@app.post("/api/update-order")
+async def save_update_order(req: OrderRequest):
+    """The order Update all and automatic updates go through the guests."""
+    db.set("update_order", json.dumps(list(dict.fromkeys(req.vmids))[:10000]))
+    return {"update_order": auto.load_order(db)}
 
 
 @app.post("/api/batch/stop")
@@ -632,9 +673,35 @@ async def releases(forge: str, repo: str, installed: str | None = None, target: 
     return out
 
 
+@app.post("/api/nodes/{name}/update")
+async def update_node(name: str):
+    try:
+        return {"job": jobs.start_node(name)}
+    except JobError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/nodes/{name}/scan")
+async def scan_node(name: str):
+    if name not in cluster.nodes:
+        raise HTTPException(404, "node not found")
+    await cluster.scan_node(name)
+    return {"ok": True}
+
+
 @app.get("/api/jobs")
-async def job_list(vmid: int | None = None, limit: int = 50):
-    return db.jobs(vmid, min(limit, 200))
+async def job_list(vmid: int | None = None, limit: int = 50, node: str | None = None):
+    rows = db.jobs(vmid, min(limit, 200), node=node)
+    # What each job changed, from the version history.
+    found = db.job_changes([j["id"] for j in rows])
+    for j in rows:
+        j["changes"] = history.summary(found.get(j["id"], []))
+    return rows
+
+
+@app.get("/api/containers/{vmid}/changes")
+async def container_changes(vmid: int):
+    return db.changes(vmid)
 
 
 @app.get("/api/jobs/{job_id}")

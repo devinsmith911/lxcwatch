@@ -1,6 +1,7 @@
 // The top bar: update badge, connection status and the settings menu.
 import { Icon, ago, api, html, state, store, stored, update } from "./core.js";
-import { openActivity } from "./actions.js";
+import { openActivity, openNode } from "./actions.js";
+import { NodeBadges } from "./nodes.js";
 import { openNotifications, openSettings } from "./dialogs.js";
 import { ScanInfo, scanNow } from "./table.js";
 
@@ -65,7 +66,12 @@ function Connection() {
       <div><span class="muted">Last contact</span><span>${conn.at ? ago(conn.at) : "never"}</span></div>
       ${conn.error && html`<div class="err small">${conn.error}</div>`}
       ${conn.nodes.length > 0 && html`<hr style="border:0;border-top:1px solid var(--border)" />`}
-      ${conn.nodes.map(n => html`<div key=${n.name}><span><span class="dot ${n.online ? "ok" : "bad"}"></span> ${n.name}${n.local && html` <span class="muted small">(entry)</span>`}</span><span class="muted">${n.address}</span></div>`)}
+      ${conn.nodes.map(n => {
+        const s = state.data.nodes?.find(x => x.name === n.name);
+        return html`<button type="button" class="noderow" key=${n.name} title="Open ${n.name}: its own updates" onClick=${e => { e.currentTarget.closest("details").open = false; openNode(n.name); }}>
+          <span><span class="dot ${n.online ? "ok" : "bad"}"></span> ${n.name}${n.local && html` <span class="muted small">(entry)</span>`}</span>
+          <span class="nodeinfo">${s && html`<${NodeBadges} n=${s} />`}<span class="muted">${n.address}</span></span></button>`;
+      })}
       <${ScanRow} />
     </div>
   </details>`;

@@ -1,7 +1,8 @@
 // The main view: filter pills, toolbar, batch progress, the container table and paging.
-import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, Ext, Icon, KIND_LABEL, SHOW_STEP, STEP_BADGE, ago, appPending, canAppUpdate, duration, html, isUnknown, isVM, narrow, needsUpdate, notScript, osPending, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
+import { AUTO_NAME, AUTO_POLICIES, COLUMNS, DEFAULT_COLUMNS, DiskBadge, Ext, Icon, diskLow, KIND_LABEL, SHOW_STEP, STEP_BADGE, ago, appPending, canAppUpdate, duration, html, isUnknown, isVM, narrow, needsUpdate, notScript, osPending, post, problem, retired, rowState, sharedPrefix, state, store, until, update, useLayoutEffect, useRef } from "./core.js";
 import { attempt, openDetails, openDialog, openJob, refresh, setAutoPolicy, startUpdate } from "./actions.js";
 import { DIALOGS, Modal, openUpdateAll } from "./dialogs.js";
+import { NodeStrip } from "./nodes.js";
 
 // How each column sorts: the value to compare, and which way the first click
 // goes. null means "nothing to show" and always sorts last, in either direction.
@@ -425,10 +426,11 @@ function AppCell({ c }) {
 }
 
 function PackagesCell({ c }) {
-  if (!c.pkgmgr) return html`<span class="muted dash">—</span>`;
+  if (!c.pkgmgr) return c.disk?.level !== "ok" && c.disk ? html`<${DiskBadge} d=${c.disk} />` : html`<span class="muted dash">—</span>`;
   const extras = html`${c.pkg_stale && html` <span class="badge bad" title="Package lists couldn't be refreshed${c.pkg_refresh_errors?.length ? `: ${c.pkg_refresh_errors.map(e => e.repo).join(", ")}` : ""}. See Details.">lists stale</span>`}
     ${c.restart_needed && html` <span class="badge warn" title=${c.stale_procs.length ? `Still running replaced code: ${c.stale_procs.join(", ")}` : "The container asks for a reboot"}>restart needed</span>`}
-    ${c.release && html` <span class="badge info" title="Release upgrade available, see Details">Debian ${c.release.target} available</span>`}`;
+    ${c.release && html` <span class="badge info" title="Release upgrade available, see Details">Debian ${c.release.target} available</span>`}
+    ${c.disk && c.disk.level !== "ok" && html` <${DiskBadge} d=${c.disk} />`}`;
   if (!c.pkg_count) return html`${!c.pkg_stale && html`<span class="badge ok">up to date</span>`}${extras}`;
   const open = state.pkgPop?.vmid === c.vmid;
   return html`<button type="button" class="badge warn pkgbadge" aria-haspopup="dialog" aria-expanded=${open} title=${open ? undefined : "Show the packages"}
@@ -570,7 +572,8 @@ function pressStart(e, c) {
 function RowAction({ c }) {
   if (c.job) return html`<span class="badge warn">updating…</span>`;
   const failed = c.last_job?.status === "failed" && html`<span class="badge bad">last ${KIND_LABEL[c.last_job.kind] || c.last_job.kind} failed</span>`;
-  if (c.status !== "running") return failed || null;
+  // Too full to update: the disk badge says why there's no button.
+  if (c.status !== "running" || diskLow(c)) return failed || null;
   const app = canAppUpdate(c) && (c.outdated || c.components.some(x => x.missing_version));
   const button = app ? html`<button class="primary" onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>`
     : c.pkgmgr && c.pkg_count ? html`<button onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>` : null;
@@ -668,6 +671,7 @@ function Bulk() {
 }
 
 export const Dashboard = () => html`<main>
+  <${NodeStrip} />
   <${Stats} />
   <${Toolbar} />
   <${Batch} />

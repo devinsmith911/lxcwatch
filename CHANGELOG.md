@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Proxmox node updates. lxcwatch now checks each node's own packages, using the package lists Proxmox already refreshes every day, and notices when a newer kernel is installed than the one running. Nodes that need attention show in a strip above the list and in the connection menu. Click a node to see its pending packages and run Update packages, which runs `apt-get dist-upgrade` as Proxmox recommends. Node updates are always manual: they're never part of Update all or automatic updates, and lxcwatch never reboots a node. It tells you when a reboot is needed, and you choose when to do it. Container updates on that node wait while the node updates itself.
+- A disk space check before updates. lxcwatch now records how full each guest's root filesystem is. A disk over 90% full gets a warning badge. Updates are blocked when less than 500 MB is free, because a full disk can break an update halfway through. Change that limit with `LXCWATCH_DISK_MIN_FREE_MB`. Update all and automatic updates skip full guests and say which ones they left out.
+- Version history for each container. The details panel's job list is now a History timeline that also shows what changed between scans: app and compose versions, Debian or Ubuntu release upgrades, and the packages that were updated. Changes are linked to the job that made them, including changes made outside lxcwatch. The Activity list shows a one-line summary of what each job changed. History is kept for a year.
+- Choose the order of Update all. Drag the handles in the list, or use the arrow keys on a handle, to update containers in the order you choose (for example a database before the apps that use it). The order is saved, and automatic updates use it too. Reset order goes back to ordering by ID.
+- Notifications for a guest running out of disk space (sent once, until it recovers), for node package updates, and for a new kernel waiting for a node reboot.
+
 ## 3.2.0 (2026-12-08)
 
 ### Changed

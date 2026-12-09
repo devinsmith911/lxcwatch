@@ -18,7 +18,7 @@ from .cluster import SNAPSHOT_NAME_RE, Cluster
 from .config import Config
 from .db import DB
 from .guest import GX, label, run_line, tool
-from .probe import KERNEL_CHECK, STALE_PROCS
+from .probe import KERNEL_CHECK, STALE_PROCS, disk_state
 from .release import job_command as release_job_command
 from .ssh import SSH
 
@@ -281,6 +281,26 @@ def node_script(job_id: str, vmid: int, kind: str, snapshot: str | None, target:
     return "\n".join(lines) + "\n"
 
 
+def node_update_script(job_id: str, node: str) -> str:
+    """Package updates on a Proxmox node itself. Proxmox wants dist-upgrade
+    (full-upgrade), never a plain upgrade. Nothing is rebooted: the log says
+    when a new kernel needs one."""
+    return "\n".join([
+        "#!/bin/bash",
+        f"echo \"[lxcwatch] node job {job_id} for {node} started $(date -Is)\"",
+        "echo '[lxcwatch] updating packages on the Proxmox node'",
+        "export DEBIAN_FRONTEND=noninteractive",
+        "apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade",
+        "rc=$?",
+        "kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V | tail -n 1)",
+        'if [ $rc -eq 0 ] && [ -n "$kn" ] && [ "$kn" != "$kr" ]; then',
+        '  echo "[lxcwatch] kernel $kn is installed; the node keeps running $kr until you reboot it"',
+        "fi",
+        "echo \"[lxcwatch] finished $(date -Is) with exit code $rc\"",
+        f"echo \"{MARK} $rc\"",
+    ]) + "\n"
+
+
 class JobError(Exception):
     pass
 
@@ -289,13 +309,13 @@ class Jobs:
     def __init__(self, cfg: Config, ssh: SSH, db: DB, cluster: Cluster):
         self.cfg, self.ssh, self.db, self.cluster = cfg, ssh, db, cluster
         self.sem = asyncio.Semaphore(max(1, cfg.job_concurrency))
-        self.active: dict[int, str] = {}
+        self.active: dict[int | str, str] = {}  # vmid, or "node:<name>" for a node's own update
         self.subs: dict[str, set[asyncio.Queue]] = {}
         self.tasks: set[asyncio.Task] = set()
         self.done: dict[str, asyncio.Event] = {}
         cluster.is_busy = self.busy
 
-    def busy(self, vmid: int) -> bool:
+    def busy(self, vmid: int | str) -> bool:
         return vmid in self.active
 
     def _spawn(self, coro) -> None:
@@ -315,8 +335,15 @@ class Jobs:
         who = f"{label(row.get('type') or 'lxc')} {vmid}"
         if self.busy(vmid):
             raise JobError(f"{who} already has a job running")
+        if self.busy(f"node:{row['node']}"):
+            raise JobError(f"node {row['node']} is updating its own packages; try again when that's done")
         if kind in ("app", "os", "restart", "release") and row["status"] != "running":
             raise JobError(f"{who} is {row['status']}, start it first")
+        # Updates need room to unpack. Restarts, snapshots and rollbacks don't, and help recover.
+        disk = disk_state(row["info"] or {}, self.cfg.disk_min_free_mb) if kind in ("app", "os", "release") else None
+        if disk and disk["level"] == "low":
+            raise JobError(f"{who} has only {disk['free_kb'] // 1024} MB free on /, below the "
+                           f"{self.cfg.disk_min_free_mb} MB an update needs; free some space and rescan")
         run_script, compose = app_plan(row["info"] or {}) if kind == "app" else (False, [])
         if kind == "app" and not (run_script or compose):
             raise JobError(f"{who} has no community-scripts update command or docker compose apps")
@@ -348,12 +375,34 @@ class Jobs:
                               run_script, compose, guest))
         return job_id
 
+    def start_node(self, node: str) -> str:
+        """Update the packages of a Proxmox node itself. Never automatic."""
+        if node not in self.cluster.nodes:
+            raise JobError(f"node {node} not found")
+        if not next((n["online"] for n in self.cluster.node_info if n["name"] == node), False):
+            raise JobError(f"node {node} is offline")
+        key = f"node:{node}"
+        if self.busy(key):
+            raise JobError(f"node {node} is already updating")
+        # Upgrading pve-container or qemu-server under a running job could break it.
+        guests = {c["vmid"]: c["node"] for c in self.db.containers()}
+        if any(guests.get(v) == node for v in self.active if isinstance(v, int)):
+            raise JobError(f"a guest on {node} has a job running; try again when it's done")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        job_id = f"{stamp}-{node}-{secrets.token_hex(2)}"
+        self.db.create_job(job_id, 0, node, "node", None)
+        self.active[key] = job_id
+        self._spawn(self._run(job_id, key, node, "node", None, None, "never"))
+        return job_id
+
     def resume(self) -> None:
         for job in self.db.unfinished_jobs():
             if job["status"] == "queued":
                 self.db.update_job(job["id"], status="failed", finished_at=time.time())
                 self.db.append_log(job["id"], "[lxcwatch] lxcwatch restarted before this job started\n")
                 continue
+            if job["kind"] == "node":
+                job["vmid"] = f"node:{job['node']}"
             self.active[job["vmid"]] = job["id"]
             seen = len(job["log"].splitlines())
             self._spawn(self._resume(job, seen))
@@ -379,9 +428,9 @@ class Jobs:
                 self.db.update_job(job_id, status="running")
                 addr = await self.cluster.resolve(node)
                 token = kind == "app" and run_script and guest == "lxc" and bool(self.cfg.github_token)
-                script = node_script(job_id, vmid, kind, snap, target, token=token, restart=restart, description=description,
-                                     packages=packages, run_script=run_script, compose=compose, prune=self.cfg.docker_prune,
-                                     guest=guest)
+                script = node_update_script(job_id, node) if kind == "node" else node_script(
+                    job_id, vmid, kind, snap, target, token=token, restart=restart, description=description,
+                    packages=packages, run_script=run_script, compose=compose, prune=self.cfg.docker_prune, guest=guest)
                 base = f"{LOGDIR}/{job_id}"
                 prep = f"mkdir -p {LOGDIR} && chmod 700 {LOGDIR}"
                 if token:
@@ -495,7 +544,10 @@ class Jobs:
         self.db.update_job(job_id, status=status, rc=rc, finished_at=time.time())
         self._close(job_id, vmid)
         try:
-            await self.cluster.scan_one(vmid, after_job=True)
+            if kind == "node":
+                await self.cluster.scan_node(node)
+            else:
+                await self.cluster.scan_one(vmid, after_job=True)
         finally:
             self._settled(job_id)
 

@@ -1,7 +1,8 @@
 // The side drawer and what it can show: job logs and recent activity. details.js has the third.
 import { Icon, KIND_LABEL, duration, html, jobBadge, state, update, useEffect, useRef, useState } from "./core.js";
-import { closeDrawer, openActivity, openDetails, openJob, refresh } from "./actions.js";
+import { closeDrawer, openActivity, openDetails, openJob, openNode, refresh } from "./actions.js";
 import { Details, DetailsActions } from "./details.js";
+import { NodeActions, NodeDetails } from "./nodes.js";
 
 // ---- Job log: streamed straight into the <pre>, since logs can be long ----
 function JobLog({ dr }) {
@@ -28,6 +29,7 @@ function JobLog({ dr }) {
   }, []);
   return html`<div class="actions" style="margin-bottom:10px"><span id="jstatus" class="badge ${status.cls}">${status.text}</span>
       ${dr.from === "activity" ? html`<button onClick=${openActivity}>Back to activity</button>`
+        : dr.node ? html`<button onClick=${() => openNode(dr.node)}>Back to node</button>`
         : dr.vmid ? html`<button onClick=${() => openDetails(dr.vmid)}>Back to container</button>` : null}</div>
     <pre class="log" id="jlog" ref=${pre}></pre>`;
 }
@@ -42,13 +44,23 @@ function setJobFilter(dr, f) {
   update();
 }
 
+// What a job changed, in a line: app and release versions in full, packages as a count.
+function changed(ch) {
+  if (!ch) return "";
+  const parts = ch.items.map(x => x.kind === "release" ? `${x.old} → ${x.new}` : `${x.name} ${x.old ?? "(new)"} → ${x.new}`);
+  if (ch.packages) parts.push(`${ch.packages} package${ch.packages === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
 function JobRow({ j, name }) {
   const ended = j.finished_at || (isActive(j) ? Date.now() / 1000 : null);
+  const node = j.kind === "node", what = changed(j.changes);
   return html`<div class="row">
     <span class="when">${new Date(j.created_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
-    <span class="what"><a onClick=${() => openDetails(j.vmid)}>${j.vmid} · ${name || "(removed)"}</a>${" "}
-      <span class="meta">· ${KIND_LABEL[j.kind] || j.kind}${j.auto ? " (automatic)" : ""}${ended ? ` · ${duration(ended - j.created_at)}` : ""}</span></span>
-    <span class="actions"><span class="badge ${jobBadge(j.status)}">${j.status}${j.rc != null && j.rc !== 0 ? ` (${j.rc})` : ""}</span><button onClick=${() => openJob(j.id, j.vmid, "activity")}>Log</button></span>
+    <span class="what">${node ? html`<a onClick=${() => openNode(j.node)}>${j.node}</a>` : html`<a onClick=${() => openDetails(j.vmid)}>${j.vmid} · ${name || "(removed)"}</a>`}${" "}
+      <span class="meta">· ${node ? "Proxmox node update" : KIND_LABEL[j.kind] || j.kind}${j.auto ? " (automatic)" : ""}${ended ? ` · ${duration(ended - j.created_at)}` : ""}</span>
+      ${what && html`<div class="meta changed">${what}</div>`}</span>
+    <span class="actions"><span class="badge ${jobBadge(j.status)}">${j.status}${j.rc != null && j.rc !== 0 ? ` (${j.rc})` : ""}</span><button onClick=${() => openJob(j.id, node ? null : j.vmid, "activity", node ? j.node : null)}>Log</button></span>
   </div>`;
 }
 
@@ -63,7 +75,8 @@ function Activity({ dr }) {
       : html`<p class="muted">No ${dr.filter === "all" ? "" : JOB_FILTERS[dr.filter].toLowerCase() + " "}jobs yet.</p>`}`;
 }
 
-const VIEWS = { ct: Details, activity: Activity, job: JobLog };
+const VIEWS = { ct: Details, node: NodeDetails, activity: Activity, job: JobLog };
+const FOOTS = { ct: DetailsActions, node: NodeActions };
 
 // Touch: drag the panel to the right to close it. Not from inside a log, the
 // terminal or a field, which scroll or select on their own.
@@ -98,7 +111,7 @@ export function Drawer() {
   if (dr) {
     const View = VIEWS[dr.type];
     last.current = { title: dr.title, sub: dr.sub, body: html`<${View} key=${dr.key} dr=${dr} />`,
-      foot: dr.type === "ct" ? html`<${DetailsActions} key=${dr.key} dr=${dr} />` : null };
+      foot: FOOTS[dr.type] ? html`<${FOOTS[dr.type]} key=${dr.key} dr=${dr} />` : null };
   }
   const { title, sub, body, foot } = last.current;
   return html`<div class="scrim${dr ? " show" : ""}" id="scrim" title="Close" onClick=${closeDrawer}></div>

@@ -10,6 +10,7 @@ import httpx
 from .config import Config
 from .cluster import stored_self_update
 from .db import DB
+from .probe import disk_state
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +143,15 @@ def collect(cfg: Config, db: DB) -> tuple[list[dict], list[str]]:
         if not info:
             continue
         label = f"{ct['vmid']} {ct['name']}" + (" (VM)" if ct.get("type") == "qemu" else "")
+        # Low on disk: once each time it drops below the minimum.
+        disk, key = disk_state(info, cfg.disk_min_free_mb), f"{ct['vmid']}:disklow"
+        if disk and disk["level"] == "low":
+            if not db.was_notified(key):
+                lines.append({"text": f"{label}: only {disk['free_kb'] // 1024} MB free on /, so updates are paused there",
+                              "url": None, "vmid": ct["vmid"], "alert": True})
+                keys.append(key)
+        elif disk:
+            db.unmark_notified(key)
         for comp in info.get("components", []):
             if comp["state"] != "outdated":
                 continue
@@ -163,14 +173,44 @@ def collect(cfg: Config, db: DB) -> tuple[list[dict], list[str]]:
             kind = "security update" if packages == "security" else "package update"
             lines.append({"text": f"{label}: {len(pkgs)} {kind}{'s' if len(pkgs) != 1 else ''}", "url": None, "vmid": ct["vmid"]})
             keys.append(key)
+    _node_lines(db, packages, lines, keys)
     return lines, keys
+
+
+def _node_lines(db: DB, packages: str, lines: list[dict], keys: list[str]) -> None:
+    """The Proxmox nodes' own updates, and a new kernel waiting for a reboot."""
+    try:
+        scans = json.loads(db.get("node_scans") or "{}")
+    except ValueError:
+        return
+    for name, scan in sorted(scans.items()):
+        info = scan.get("info") or {}
+        kernel = info.get("kernel_installed")
+        if kernel and not db.was_notified(f"node:{name}:kernel:{kernel}"):
+            lines.append({"text": f"Proxmox node {name}: kernel {kernel} is installed, reboot the node to use it",
+                          "url": None, "vmid": None, "alert": True})
+            keys.append(f"node:{name}:kernel:{kernel}")
+        pkgs = info.get("packages", [])
+        if packages == "security":
+            pkgs = [p for p in pkgs if p["security"]]
+        if packages == "none" or not pkgs:
+            continue
+        digest = hashlib.sha1("\n".join(sorted(f"{p['name']}={p['to']}" for p in pkgs)).encode()).hexdigest()[:16]
+        key = f"node:{name}:pkg:{digest}"
+        if not db.was_notified(key):
+            kind = "security update" if packages == "security" else "package update"
+            lines.append({"text": f"Proxmox node {name}: {len(pkgs)} {kind}{'s' if len(pkgs) != 1 else ''}", "url": None, "vmid": None})
+            keys.append(key)
 
 
 async def send(cfg: Config, db: DB, http: httpx.AsyncClient) -> None:
     lines, keys = collect(cfg, db)
     if not lines:
         return
-    title = f"{len(lines)} update{'s' if len(lines) != 1 else ''} available"
+    n = sum(1 for x in lines if not x.get("alert"))
+    low = len(lines) - n
+    title = ", ".join(t for t in (n and f"{n} update{'s' if n != 1 else ''} available",
+                                  low and f"{low} warning{'s' if low != 1 else ''}") if t)
     if await deliver(cfg, db, http, title, lines, tags="package"):
         for key in keys:
             db.mark_notified(key)

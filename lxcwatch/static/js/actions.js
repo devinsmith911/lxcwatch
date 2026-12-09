@@ -9,6 +9,7 @@ export async function refresh() {
     for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
     if (state.drawer?.type === "ct" && !ids.has(state.drawer.vmid)) closeDrawer();
     if (state.drawer?.type === "activity") loadActivity();
+    if (state.drawer?.type === "node" && !nodeOf(state.drawer.name)) closeDrawer();
   } catch (e) {
     state.error = e.message;
   }
@@ -76,9 +77,11 @@ export async function openDetails(vmid) {
   if (!c) return closeDrawer();
   const dr = openDrawer({ type: "ct", vmid, snaps: null, jobs: null, notes: {},
     title: `${c.vmid} · ${c.name}`, sub: `${c.type === "qemu" ? "VM · " : ""}${c.node} · ${c.os || ""}${c.script ? ` · ct/${c.script}.sh` : ""}` });
-  const [snaps, jobs] = await Promise.allSettled([api(`/api/containers/${vmid}/snapshots`), api(`/api/jobs?vmid=${vmid}`)]);
+  const [snaps, jobs, changes] = await Promise.allSettled([api(`/api/containers/${vmid}/snapshots`), api(`/api/jobs?vmid=${vmid}`),
+    api(`/api/containers/${vmid}/changes`)]);
   dr.snaps = snaps;
   dr.jobs = jobs;
+  dr.changes = changes;
   update();
 }
 
@@ -94,9 +97,32 @@ async function loadActivity() {
   update();
 }
 
-export function openJob(id, vmid, from = "ct") {
-  const c = state.data && container(vmid);
-  openDrawer({ type: "job", id, vmid, from, title: `Job log${c ? ` · ${c.vmid} ${c.name}` : ""}`, sub: id });
+export function openJob(id, vmid, from = "ct", node = null) {
+  const c = vmid && state.data && container(vmid);
+  openDrawer({ type: "job", id, vmid, node, from, title: `Job log${c ? ` · ${c.vmid} ${c.name}` : node ? ` · ${node}` : ""}`, sub: id });
+}
+
+// ---- A Proxmox node's own updates ----
+export const nodeOf = name => state.data?.nodes?.find(n => n.name === name);
+
+export async function openNode(name) {
+  const n = nodeOf(name);
+  if (!n) return closeDrawer();
+  const dr = openDrawer({ type: "node", name, jobs: null, title: name,
+    sub: `Proxmox node${n.pve ? ` · ${n.pve.split(" ")[0].replace("pve-manager/", "Proxmox VE ").replace(/\/[0-9a-f]+$/, "")}` : ""}${n.kernel ? ` · kernel ${n.kernel}` : ""}` });
+  try { dr.jobs = await api(`/api/jobs?node=${encodeURIComponent(name)}`); }
+  catch (e) { dr.jobsError = e.message; }
+  update();
+}
+
+export async function updateNode(name) {
+  const n = nodeOf(name);
+  if (!n || !(await openDialog("node", { n }))) return;
+  try {
+    const r = await post(`/api/nodes/${encodeURIComponent(name)}/update`);
+    openJob(r.job, null, "node", name);
+    refresh();
+  } catch (e) { alert(e.message); }
 }
 
 // ---- Updates ----

@@ -97,7 +97,7 @@ export function ago(ts) {
 export const fmtWhen = t => new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export const KIND_LABEL = { app: "app update", os: "package update", release: "release upgrade", restart: "restart", rollback: "rollback", snapshot: "snapshot" };
+export const KIND_LABEL = { app: "app update", os: "package update", release: "release upgrade", restart: "restart", rollback: "rollback", snapshot: "snapshot", node: "node update" };
 export const STEP_BADGE = { pending: "", running: "warn", success: "ok", failed: "bad", skipped: "info" };
 export const jobBadge = status => status === "success" ? "ok" : status === "failed" ? "bad" : "warn";
 
@@ -124,9 +124,10 @@ export const isUnknown = c => c.status === "running" && !notScript(c) && (!c.sca
 export const rowState = c => c.status !== "running" ? "stopped" : c.pkg_security ? "security" : needsUpdate(c) ? "outdated" : isUnknown(c) || notScript(c) || c.pkg_stale ? "unknown" : "current";
 // community-scripts reports removed scripts as state "deleted" or found: false with a message.
 export const retired = c => !!c.script_state && (c.script_state.state === "deleted" || (c.script_state.found === false && !!c.script_state.message));
-export const problem = c => c.error || c.failures?.some(f => !f.superseded) || c.upstream_errors.length || c.components.some(x => x.pending) || retired(c) || c.last_job?.status === "failed" || c.pkg_stale;
-export const appPending = c => c.status === "running" && canAppUpdate(c) && c.outdated > 0;
-export const osPending = c => c.status === "running" && c.pkgmgr && c.pkg_count > 0;
+export const diskLow = c => c.disk?.level === "low";
+export const problem = c => diskLow(c) || c.error || c.failures?.some(f => !f.superseded) || c.upstream_errors.length || c.components.some(x => x.pending) || retired(c) || c.last_job?.status === "failed" || c.pkg_stale;
+export const appPending = c => c.status === "running" && !diskLow(c) && canAppUpdate(c) && c.outdated > 0;
+export const osPending = c => c.status === "running" && !diskLow(c) && c.pkgmgr && c.pkg_count > 0;
 export const container = vmid => state.data.containers.find(c => c.vmid === vmid);
 
 // How many leading characters of `to` it shares with `from`, backed up so a
@@ -145,6 +146,14 @@ const upstreamOf = v => v.replace(/^\d+:/, "").replace(/-[^-]*$/, "").replace(/[
 // What kind of change a package update is: "new" (not installed yet), "patch"
 // (same upstream version, a packaging or security fix) or "version".
 export const pkgChange = p => !p.from ? "new" : upstreamOf(p.from) === upstreamOf(p.to) ? "patch" : "version";
+
+// Sizes given in KB, the way df reports them.
+export const fmtKB = kb => kb >= 1024 * 1024 * 10 ? `${Math.round(kb / 1024 / 1024)} GB` : kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`;
+
+// A badge when / is getting full (warn) or too full to update (low).
+export const DiskBadge = ({ d }) => !d || d.level === "ok" ? null : d.level === "low"
+  ? html`<span class="badge bad" title="Only ${fmtKB(d.free_kb)} free on /. Updates are refused until there's more room.">disk full · ${fmtKB(d.free_kb)} free</span>`
+  : html`<span class="badge warn" title="${fmtKB(d.free_kb)} free of ${fmtKB(d.total_kb)} on /">disk ${d.used_pct}% full</span>`;
 
 export const Ext = ({ href, class: cls = "ext", children, title }) => html`<a class=${cls} href=${href} target="_blank" rel="noopener" title=${title}>${children}</a>`;
 export const Icon = ({ children }) => html`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${children}</svg>`;

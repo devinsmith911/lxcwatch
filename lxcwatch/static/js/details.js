@@ -1,5 +1,5 @@
 // The container details panel in the drawer.
-import { AUTO_POLICIES, Ext, Icon, KIND_LABEL, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
+import { AUTO_POLICIES, Ext, Icon, KIND_LABEL, diskLow, fmtKB, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
 import { attempt, openDetails, openJob, refresh, runJob, setAutoPolicy, startUpdate } from "./actions.js";
 import { openReleaseUpgrade, openSettings, openSnapshot } from "./dialogs.js";
 import { openShell } from "./shell.js";
@@ -7,16 +7,40 @@ import { openShell } from "./shell.js";
 const BAD_BOX = "border-color:color-mix(in srgb, var(--bad) 35%, var(--border));background:color-mix(in srgb, var(--bad) 6%, var(--panel))";
 const when = t => new Date(t * 1000).toLocaleString();
 
+// A row of labelled facts at the top of a details panel.
+export function Facts({ items }) {
+  const shown = items.filter(Boolean);
+  if (!shown.length) return null;
+  return html`<dl class="facts">${shown.map(([k, v]) => html`<div key=${k}><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`;
+}
+
+export const fmtStarted = t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
 // When the container last started, and whether the last job did that.
 function Uptime({ c }) {
-  if (c.status !== "running") return html`<p class="small muted">Not running (${c.status}).</p>`;
-  if (!c.started_at) return null;
-  const started = new Date(c.started_at * 1000), j = c.last_job;
+  if (c.status !== "running") return html`<${Facts} items=${[["Status", c.status], diskFact(c.disk)]} />`;
+  if (!c.started_at) return html`<${Facts} items=${[diskFact(c.disk)]} />`;
+  const j = c.last_job;
   // A restart during (or just after) the job's run counts as caused by it.
   const byJob = j && c.started_at >= j.created_at - 5 && c.started_at <= (j.finished_at || Date.now() / 1000) + 120;
-  return html`<p class="small"><span class="muted">Running for</span> <b>${duration(Date.now() / 1000 - c.started_at)}</b>${" "}
-    <span class="muted">· started ${started.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>${" "}
-    ${byJob && html` <span class="badge info">restarted by the last ${KIND_LABEL[j.kind] || j.kind}</span>`}</p>`;
+  return html`<${Facts} items=${[
+    ["Uptime", duration(Date.now() / 1000 - c.started_at)],
+    ["Started", html`${fmtStarted(c.started_at)}${byJob && html`<span class="badge info">by the last ${KIND_LABEL[j.kind] || j.kind}</span>`}`],
+    diskFact(c.disk),
+  ]} />`;
+}
+
+// Space on /, as a Facts tile, and what a full disk means for updates.
+export function diskFact(d) {
+  if (!d) return null;
+  const tone = d.level === "low" ? "bad" : d.level === "warn" ? "warn" : "ok";
+  return ["Disk", html`<span class="diskfact" id="disk"><span>${fmtKB(d.free_kb)} free <span class="muted">of ${fmtKB(d.total_kb)}</span></span>
+    <span class="diskbar" title=${`${d.used_pct}% used`}><span class=${tone} style=${`width:${Math.min(100, Math.max(0, d.used_pct))}%`}></span></span></span>`];
+}
+
+export function DiskNote({ d }) {
+  if (d?.level !== "low") return null;
+  return html`<p class="small err">Disk full: updates are blocked until there's more room. Free some space, then rescan.</p>`;
 }
 
 const notesKey = x => `${x.forge}|${x.repo}|${x.installed}|${x.target}`;
@@ -100,7 +124,7 @@ function PkgTable({ rows, held }) {
     })}</div>`;
 }
 
-function Packages({ dr, c }) {
+export function Packages({ dr, c }) {
   const rank = p => (p.security ? 0 : 2) + (p.from ? 0 : 1);
   let rows = [...c.packages].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const q = (dr.pkgFilter || "").trim().toLowerCase();
@@ -203,12 +227,43 @@ function Snapshots({ dr, c }) {
     <span class="actions"><button disabled=${!!c.job} onClick=${() => rollBack(c.vmid, x.name)}>Roll back</button><button class="danger" disabled=${!!c.job} onClick=${e => deleteSnapshot(e, c.vmid, x.name)}>Delete</button></span></div>`)}</div>`;
 }
 
-function Jobs({ dr, c }) {
-  const j = dr.jobs;
+// ---- History: jobs, and what each changed, plus changes made outside lxcwatch ----
+const changeText = x => x.kind === "release" ? `${x.old} → ${x.new}` : `${x.name} ${x.old ?? "(new)"} → ${x.new}`;
+
+function ChangeList({ xs }) {
+  const pkgs = xs.filter(x => x.kind === "package"), main = xs.filter(x => x.kind !== "package");
+  return html`${main.map((x, i) => html`<div key=${i} class="chg">${changeText(x)}</div>`)}
+    ${pkgs.length > 0 && html`<details class="chgpkgs"><summary>${pkgs.length} package${pkgs.length === 1 ? "" : "s"}</summary>
+      <div class="chgrows">${pkgs.map(x => html`<div key=${x.name}><span>${x.name}</span> <span class="muted">${x.old ?? "new"} →</span> ${x.new}</div>`)}</div></details>`}`;
+}
+
+// One timeline, newest first: each job with what it changed, and the changes a
+// scan found with no job behind them (someone updated by hand).
+function timeline(jobs, changes) {
+  const byJob = {}, loose = {};
+  for (const x of changes) {
+    if (x.job) (byJob[x.job] ||= []).push(x);
+    else (loose[x.at] ||= []).push(x);
+  }
+  const items = jobs.map(j => ({ at: j.created_at, job: j, xs: byJob[j.id] || [] }));
+  for (const [at, xs] of Object.entries(loose)) items.push({ at: Number(at), job: null, xs });
+  return items.sort((a, b) => b.at - a.at);
+}
+
+const HISTORY_FIRST = 8;
+
+function History({ dr, c }) {
+  const j = dr.jobs, ch = dr.changes;
   if (j?.status !== "fulfilled") return html`<p class="muted">Loading…</p>`;
-  if (!j.value.length) return html`<p class="muted">No jobs yet.</p>`;
-  return html`<div class="list">${j.value.map(x => html`<div class="jobrow" key=${x.id}><span>${KIND_LABEL[x.kind] || x.kind}${x.auto && html` <span class="badge" title="Started by automatic updates">auto</span>`}<span class="muted small jobwhen">${when(x.created_at)}</span></span>${" "}
-    <span class="actions"><span class="badge ${jobBadge(x.status)}">${x.status}${x.rc != null && x.rc !== 0 ? ` (${x.rc})` : ""}</span><button onClick=${() => openJob(x.id, c.vmid)}>Log</button></span></div>`)}</div>`;
+  const items = timeline(j.value, ch?.status === "fulfilled" ? ch.value : []);
+  if (!items.length) return html`<p class="muted">Nothing yet. Updates show here with the versions they changed.</p>`;
+  const shown = dr.histAll ? items : items.slice(0, HISTORY_FIRST);
+  return html`<div class="list history">${shown.map(({ at, job: x, xs }) => html`<div class="hrow" key=${x ? x.id : `scan-${at}`}>
+      <div class="hhead"><span>${x ? KIND_LABEL[x.kind] || x.kind : html`<span title="A scan found these versions changed, with no lxcwatch job behind them">changed outside lxcwatch</span>`}${x?.auto && html` <span class="badge" title="Started by automatic updates">auto</span>`}<span class="muted small jobwhen">${when(at)}</span></span>${" "}
+        ${x && html`<span class="actions"><span class="badge ${jobBadge(x.status)}">${x.status}${x.rc != null && x.rc !== 0 ? ` (${x.rc})` : ""}</span><button onClick=${() => openJob(x.id, c.vmid)}>Log</button></span>`}</div>
+      ${xs.length > 0 && html`<div class="hchanges small"><${ChangeList} xs=${xs} /></div>`}
+    </div>`)}</div>
+    ${items.length > shown.length && html`<button class="showall" onClick=${() => { dr.histAll = true; update(); }}>Show all ${items.length}</button>`}`;
 }
 
 async function rescan(c) {
@@ -233,15 +288,16 @@ export function DetailsActions({ dr }) {
   const c = state.data.containers.find(x => x.vmid === dr.vmid);
   if (!c) return null;
   const running = c.status === "running", busy = !!c.job;
-  const main = c.outdated && canAppUpdate(c) ? "app" : c.pkg_count && c.pkgmgr ? "os" : c.restart_needed ? "restart" : null;
+  const full = diskLow(c), fullWhy = full ? `Only ${fmtKB(c.disk.free_kb)} free on /: free some space, then rescan` : undefined;
+  const main = full ? null : c.outdated && canAppUpdate(c) ? "app" : c.pkg_count && c.pkgmgr ? "os" : c.restart_needed ? "restart" : null;
   const cls = k => main === k ? "primary" : "";
   const shell = state.data.shell && !isVM(c);
   const restartBtn = html`<button disabled=${!running || busy} class=${cls("restart")} onClick=${() => restart(c.vmid)}>Restart</button>`;
   const restartOut = main === "restart" && !busy;
   return html`<div class="dactions">
       ${busy ? html`<button class="primary" data-job=${c.job} onClick=${() => openJob(c.job, c.vmid)}>Live log</button>` : html`
-        ${canAppUpdate(c) && html`<button disabled=${!running} class=${cls("app")} onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>`}
-        ${c.pkgmgr && html`<button disabled=${!running} class=${cls("os")} onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>`}
+        ${canAppUpdate(c) && html`<button disabled=${!running || full} title=${fullWhy} class=${cls("app")} onClick=${() => startUpdate("app", [c.vmid])}>Update app</button>`}
+        ${c.pkgmgr && html`<button disabled=${!running || full} title=${fullWhy} class=${cls("os")} onClick=${() => startUpdate("os", [c.vmid])}>Update packages</button>`}
         ${restartOut && restartBtn}`}
       <details class="more" id="dmore">
         <summary class="morebtn" aria-label="More actions" title="More actions"><${Icon}><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><//><span class="hlabel">More</span></summary>
@@ -262,6 +318,7 @@ export function Details({ dr }) {
   const own = c.components.filter(x => x.source !== "compose");
   return html`
     <${Uptime} c=${c} />
+    <${DiskNote} d=${c.disk} />
     ${c.error && html`<p class="err">${c.error}</p>`}
     <h3>App versions</h3>
     ${c.script && html`<div class="links">
@@ -290,6 +347,6 @@ export function Details({ dr }) {
     <${AutoPanel} c=${c} />
     <div class="sectionhead"><h3>Snapshots</h3><button disabled=${busy} onClick=${() => openSnapshot(c)}>Take snapshot</button></div>
     <${Snapshots} dr=${dr} c=${c} />
-    <h3>Job history</h3>
-    <${Jobs} dr=${dr} c=${c} />`;
+    <h3>History</h3>
+    <${History} dr=${dr} c=${c} />`;
 }

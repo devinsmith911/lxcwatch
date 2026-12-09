@@ -1,5 +1,5 @@
 // Modal dialogs. openDialog() in actions.js opens one and resolves with its result.
-import { AUTO_POLICIES, Ext, appPending, api, fmtWhen, html, osPending, plural, post, state, store, stored, useEffect, useLayoutEffect, useRef, useState } from "./core.js";
+import { AUTO_POLICIES, Ext, appPending, api, diskLow, fmtKB, fmtWhen, html, osPending, plural, post, state, store, stored, useEffect, useLayoutEffect, useRef, useState } from "./core.js";
 import { attempt, dialogClosed, openDialog, openJob, refresh } from "./actions.js";
 
 // A native <dialog>. The form's button value says what happened: "cancel" closes
@@ -50,41 +50,121 @@ function AppChanges({ c }) {
 // Which kinds are ticked and "stop at first failure" carry over between openings.
 const allChoice = { app: true, os: true, stop: false };
 
-function allPicked(off) {
-  const rows = state.data.containers.filter(c => (allChoice.app && appPending(c)) || (allChoice.os && osPending(c)));
-  return { rows, picked: rows.filter(c => !off.has(c.vmid)) };
+// The update order: every guest, the saved order first, the rest by ID. It's
+// kept on the server, so automatic updates follow it too.
+function fullOrder() {
+  const ids = state.data.containers.map(c => c.vmid).sort((a, b) => a - b), have = new Set(ids);
+  const saved = (state.data.update_order || []).filter(id => have.has(id));
+  return [...saved, ...ids.filter(id => !saved.includes(id))];
+}
+
+// Put the shown rows in their new order, leaving everyone else where they were.
+function mergeOrder(full, shown) {
+  const pos = new Set(shown), next = [...shown];
+  return full.map(id => pos.has(id) ? next.shift() : id);
+}
+
+// Pending as if the disk had room: guests too full to update stay in the list,
+// greyed out, so their place in the order can still be set.
+const anyDisk = c => ({ ...c, disk: null });
+
+function allPicked(off, order) {
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const rows = state.data.containers.filter(c => (allChoice.app && appPending(anyDisk(c))) || (allChoice.os && osPending(anyDisk(c))))
+    .sort((a, b) => rank.get(a.vmid) - rank.get(b.vmid));
+  return { rows, picked: rows.filter(c => !off.has(c.vmid) && !diskLow(c)) };
+}
+
+// Drag a row by its handle, or focus the handle and use the arrow keys.
+function Grip({ c, rows, order, setOrder, list }) {
+  const ids = rows.map(r => r.vmid), i = ids.indexOf(c.vmid);
+  const moveTo = j => {
+    if (j < 0 || j >= ids.length || j === i) return;
+    const next = [...ids];
+    next.splice(j, 0, next.splice(i, 1)[0]);
+    setOrder(mergeOrder(order, next));
+  };
+  const drag = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const grip = e.currentTarget;
+    grip.setPointerCapture(e.pointerId);
+    list.current.classList.add("dragging");
+    const move = ev => {
+      // Near the list's top or bottom edge, scroll it, so a row can go anywhere.
+      const box = list.current.getBoundingClientRect();
+      if (ev.clientY < box.top + 24) list.current.scrollTop -= 12;
+      else if (ev.clientY > box.bottom - 24) list.current.scrollTop += 12;
+      const rects = [...list.current.querySelectorAll(".pickrow")].map(r => r.getBoundingClientRect());
+      const j = rects.findIndex(r => ev.clientY < r.top + r.height / 2);
+      const cur = [...list.current.querySelectorAll(".pickrow")].findIndex(r => r.dataset.vmid === String(c.vmid));
+      const to = j < 0 ? rects.length - 1 : j > cur ? j - 1 : j;
+      if (to !== cur) {
+        const now = [...list.current.querySelectorAll(".pickrow")].map(r => Number(r.dataset.vmid));
+        now.splice(to, 0, now.splice(cur, 1)[0]);
+        setOrder(o => mergeOrder(o, now));
+      }
+    };
+    const done = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", done);
+      grip.removeEventListener("pointercancel", done);
+      list.current?.classList.remove("dragging");
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
+  };
+  const key = e => {
+    const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : null;
+    if (j === null) return;
+    e.preventDefault();
+    moveTo(j);
+    // Keep the focus on the handle that moved.
+    const id = c.vmid;
+    requestAnimationFrame(() => list.current?.querySelector(`.pickrow[data-vmid="${id}"] .grip`)?.focus());
+  };
+  return html`<button type="button" class="grip" title="Drag to change the order" aria-label="Move ${c.vmid} ${c.name}: ${i + 1} of ${ids.length}. Use the up and down arrow keys"
+    onPointerDown=${drag} onKeyDown=${key}><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></svg></button>`;
 }
 
 function UpdateAll() {
   const [off, setOff] = useState(new Set());
   const [snapshot, setSnapshot] = useState(false);
   const [restart, setRestart] = useState(stored("restart", "auto"));
+  const [order, setOrder] = useState(fullOrder);
   const [, redraw] = useState(0);
+  const list = useRef();
   const { app, os, stop } = allChoice;
   const cs = state.data.containers;
-  const { rows, picked } = allPicked(off);
+  const { rows, picked } = allPicked(off, order);
   const steps = picked.reduce((n, c) => n + (app && appPending(c) ? 1 : 0) + (os && osPending(c) ? 1 : 0), 0);
   const choose = key => e => { allChoice[key] = e.target.checked; redraw(n => n + 1); };
   const togglePick = (id, on) => { const next = new Set(off); on ? next.delete(id) : next.add(id); setOff(next); };
   const what = c => [
-    app && appPending(c) ? c.components.filter(x => x.state === "outdated").map(x => `${x.name} ${x.installed} → ${x.target}`).join(", ") : "",
-    os && osPending(c) ? `${plural(c.pkg_count, "package")}${c.pkg_security ? ` (${c.pkg_security} security)` : ""}` : "",
+    app && appPending(anyDisk(c)) ? c.components.filter(x => x.state === "outdated").map(x => `${x.name} ${x.installed} → ${x.target}`).join(", ") : "",
+    os && osPending(anyDisk(c)) ? `${plural(c.pkg_count, "package")}${c.pkg_security ? ` (${c.pkg_security} security)` : ""}` : "",
+    diskLow(c) ? `disk full, ${fmtKB(c.disk.free_kb)} free` : "",
   ].filter(Boolean).join(" · ");
-  const start = close => close(allPicked(off).picked.length ? { picked: allPicked(off).picked, snapshot, restart } : null);
+  const byId = [...cs].sort((a, b) => a.vmid - b.vmid).map(c => c.vmid);
+  const custom = order.join() !== byId.join();
+  const start = close => close(picked.length ? { picked, snapshot, restart, order } : null);
   return html`<${Modal} id="alldlg" onOk=${start}>
     <h3 style="margin-top:0">Update all</h3>
     <div class="actions">
       <label class="toggle"><input type="checkbox" id="allapp" checked=${app} onChange=${choose("app")} /> Apps <span class="muted small" id="allappn">(${cs.filter(appPending).length})</span></label>
       <label class="toggle"><input type="checkbox" id="allos" checked=${os} onChange=${choose("os")} /> Packages <span class="muted small" id="allosn">(${cs.filter(osPending).length})</span></label>
     </div>
-    <div class="picklist" id="allpick">${rows.length ? rows.map(c => html`<label key=${c.vmid}><span><input type="checkbox" checked=${!off.has(c.vmid)} onChange=${e => togglePick(c.vmid, e.target.checked)} /> ${c.vmid} · ${c.name}</span><span class="muted small">${what(c)}</span></label>`)
+    <div class="picklist" id="allpick" ref=${list}>${rows.length ? rows.map(c => html`<div class="pickrow${diskLow(c) ? " full" : ""}" key=${c.vmid} data-vmid=${c.vmid} title=${diskLow(c) ? "Skipped: the disk is too full to update safely" : null}>
+        ${rows.length > 1 && html`<${Grip} c=${c} rows=${rows} order=${order} setOrder=${setOrder} list=${list} />`}
+        <label><span><input type="checkbox" checked=${!off.has(c.vmid) && !diskLow(c)} disabled=${diskLow(c)} onChange=${e => togglePick(c.vmid, e.target.checked)} /> ${c.vmid} · ${c.name}</span><span class="muted small">${what(c)}</span></label></div>`)
       : html`<div class="muted small" style="padding:10px">Nothing to update. Everything selected is up to date.</div>`}</div>
-    <div class="muted small" id="allsummary">${picked.length ? `${plural(steps, "update")} across ${plural(picked.length, "container")}` : ""}</div>
+    <div class="muted small allfoot"><span id="allsummary">${picked.length ? `${plural(steps, "update")} across ${plural(picked.length, "container")}.` : ""}${rows.length > 1 ? " Drag the items to change the update order." : ""}</span>
+      ${custom && html`<button type="button" class="linkbtn" id="allreset" onClick=${() => setOrder(byId)}>Reset order</button>`}</div>
     <p><label class="check"><input type="checkbox" id="allsnap" checked=${snapshot} onChange=${e => setSnapshot(e.target.checked)} /> Take a snapshot before each update</label></p>
     <p id="allrestartwrap" hidden=${!os}><label class="check">Restart after package updates${" "}
       <select id="allrestart" onChange=${e => setRestart(e.target.value)}><${RestartOptions} value=${restart} /></select></label></p>
     <p><label class="check"><input type="checkbox" id="allstop" checked=${stop} onChange=${choose("stop")} /> Stop at the first failure</label></p>
-    <p class="muted small">Runs one container at a time; with both selected, each container's app update runs before its package update. It keeps going if you close this page.</p>
     <div class="actions" style="justify-content:flex-end">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="allgo" disabled=${!picked.length}>${picked.length ? `Update ${plural(picked.length, "container")}` : "Start"}</button>
@@ -102,6 +182,8 @@ export async function openUpdateAll() {
   const kinds = [app && "app", os && "os"].filter(Boolean);
   try {
     if (os) store("restart", ok.restart);
+    // Saved first, so automatic updates follow the same order.
+    if (ok.order.join() !== fullOrder().join()) state.data.update_order = (await post("/api/update-order", { vmids: ok.order })).update_order;
     const appIds = ok.picked.filter(c => app && appPending(c)).map(c => c.vmid);
     const osIds = ok.picked.filter(c => os && osPending(c)).map(c => c.vmid);
     const both = appIds.filter(id => osIds.includes(id));

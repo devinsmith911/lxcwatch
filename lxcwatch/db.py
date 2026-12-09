@@ -47,6 +47,19 @@ CREATE TABLE IF NOT EXISTS first_seen (
     key TEXT PRIMARY KEY,
     at REAL NOT NULL
 );
+-- Version history: one row per changed app, package or release (history.py).
+CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY,
+    vmid INTEGER NOT NULL,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    old TEXT,
+    new TEXT,
+    job TEXT
+);
+CREATE INDEX IF NOT EXISTS changes_vmid ON changes (vmid, at);
+CREATE INDEX IF NOT EXISTS changes_job ON changes (job);
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -145,8 +158,10 @@ class DB:
         rows = self._all("SELECT * FROM jobs WHERE id=?", (job_id,))
         return rows[0] if rows else None
 
-    def jobs(self, vmid: int | None = None, limit: int = 50) -> list[dict]:
+    def jobs(self, vmid: int | None = None, limit: int = 50, node: str | None = None) -> list[dict]:
         cols = "id, vmid, node, kind, snapshot, status, rc, created_at, finished_at, auto"
+        if node is not None:  # a node's own updates
+            return self._all(f"SELECT {cols} FROM jobs WHERE kind='node' AND node=? ORDER BY created_at DESC LIMIT ?", (node, limit))
         if vmid is None:
             return self._all(f"SELECT {cols} FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
         return self._all(f"SELECT {cols} FROM jobs WHERE vmid=? ORDER BY created_at DESC LIMIT ?", (vmid, limit))
@@ -184,10 +199,37 @@ class DB:
         rows = self._all(f"SELECT MAX(finished_at) AS at FROM jobs WHERE vmid=? AND status='success' AND kind IN ({marks})", (vmid, *kinds))
         return rows[0]["at"] or 0.0
 
+    # version history
+
+    def add_changes(self, vmid: int, changes: list[dict], job: str | None, at: float | None = None) -> None:
+        at = at or time.time()
+        with self.lock, self.conn:
+            self.conn.executemany(
+                "INSERT INTO changes (vmid, at, kind, name, old, new, job) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(vmid, at, c["kind"], c["name"], c.get("old"), c.get("new"), job) for c in changes])
+
+    def changes(self, vmid: int, limit: int = 1000) -> list[dict]:
+        return self._all("SELECT at, kind, name, old, new, job FROM changes WHERE vmid=? ORDER BY at DESC, id LIMIT ?", (vmid, limit))
+
+    def job_changes(self, job_ids: list[str]) -> dict[str, list[dict]]:
+        if not job_ids:
+            return {}
+        marks = ",".join("?" * len(job_ids))
+        out: dict[str, list[dict]] = {}
+        for r in self._all(f"SELECT job, kind, name, old, new FROM changes WHERE job IN ({marks}) ORDER BY id", tuple(job_ids)):
+            out.setdefault(r.pop("job"), []).append(r)
+        return out
+
+    def prune_changes(self, before: float) -> None:
+        self._exec("DELETE FROM changes WHERE at < ?", (before,))
+
     # notifications / misc
 
     def was_notified(self, key: str) -> bool:
         return bool(self._all("SELECT 1 FROM notified WHERE key=?", (key,)))
+
+    def unmark_notified(self, key: str) -> None:
+        self._exec("DELETE FROM notified WHERE key=?", (key,))
 
     def mark_notified(self, key: str) -> None:
         self._exec("INSERT OR IGNORE INTO notified (key, at) VALUES (?, ?)", (key, time.time()))

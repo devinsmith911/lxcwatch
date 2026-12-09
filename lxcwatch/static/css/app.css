@@ -493,6 +493,51 @@ a.ext::after { content: " ↗"; font-size: .85em; }
   .pkgsum input[type=search] { width: 100%; }
 }
 #app { display: contents; }
+/* Proxmox nodes: a strip above the list while one needs something, and rows in the connection menu. */
+.nodestrip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 12px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.nodestrip-label { margin-right: 2px; }
+.nodechip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; background: var(--chip); border-color: transparent; }
+.nodechip:hover:not(:disabled) { border-color: var(--accent); }
+.nodechip .badge { margin: 0; }
+.conn .pop .noderow { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 5px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
+.conn .pop .noderow:hover, .conn .pop .noderow:focus-visible { background: var(--chip); }
+.conn .pop .noderow .nodeinfo { display: inline-flex; align-items: center; gap: 6px; }
+.conn .pop .noderow .badge { margin: 0; }
+/* History: one row per job or outside change, with what it changed. */
+.history .hrow { display: block; }
+.history .hhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.history .hhead .actions { flex-wrap: nowrap; flex: none; }
+.history .hhead .jobwhen::before { content: " · "; }
+.hchanges { margin-top: 4px; }
+.chg { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.chgpkgs summary { cursor: pointer; color: var(--muted); }
+.chgrows { margin-top: 4px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 240px; overflow: auto; }
+.chgrows > div { overflow-wrap: anywhere; }
+.activity .changed { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 2px; overflow-wrap: anywhere; }
+/* Update all: rows you can drag into a new order. */
+.picklist .pickrow { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--panel); }
+.picklist .pickrow:last-child { border-bottom: 0; }
+.picklist .pickrow label { flex: 1; min-width: 0; border-bottom: 0; }
+.picklist .pickrow label > span:first-child { flex: none; white-space: nowrap; }
+.picklist .pickrow label > span + span { text-align: right; }
+.grip { flex: none; width: 30px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--muted); cursor: grab; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.grip svg { width: 10px; height: 16px; fill: currentColor; }
+.grip:hover:not(:disabled), .grip:focus-visible { color: var(--accent); background: var(--accent-soft); outline: none; }
+.picklist.dragging, .picklist.dragging * { cursor: grabbing; user-select: none; }
+.allfoot { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.linkbtn { all: unset; color: var(--accent); cursor: pointer; font-size: 12px; }
+.linkbtn:hover, .linkbtn:focus-visible { text-decoration: underline; }
+@media (max-width: 760px) {
+  .nodestrip { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 8px; padding: 6px 12px; border-radius: 0; border-width: 1px 0; scrollbar-width: none; }
+  .nodestrip::-webkit-scrollbar { display: none; }
+  .nodechip { flex: none; min-height: 36px; white-space: nowrap; }
+  .nodestrip-label { flex: none; white-space: nowrap; }
+  .picklist .pickrow label { flex-direction: column; gap: 2px; }
+  .picklist .pickrow label > span + span { text-align: left; padding-left: 26px; }
+  .grip { width: 40px; min-height: 0; }
+  .history .hhead .jobwhen { display: block; }
+  .history .hhead .jobwhen::before { content: none; }
+}
 .compose .sectionhead { margin: 12px 0 6px; }
 /* The "N pending" badge opens a popover listing the packages. */
 button.pkgbadge { font-family: inherit; border: 0; cursor: pointer; }
@@ -509,3 +554,18 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
 .pkgpop .name { font-weight: 400; }
 .pkgpop .foot { display: flex; align-items: center; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid var(--border); }
 .badge.vm { background: var(--accent-soft); color: var(--accent); font-weight: 600; letter-spacing: .02em; }
+
+/* Facts at the top of a details panel, and the disk section. */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 0 0 4px; }
+.facts > div { background: var(--chip); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
+.facts dd { margin: 0; font-weight: 600; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.facts dd .badge { font-weight: 500; margin: 0; }
+.diskfact { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.diskbar { display: block; height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 22%, transparent); overflow: hidden; }
+.diskbar > span { display: block; height: 100%; border-radius: inherit; }
+.diskbar > .ok { background: var(--ok); }
+.diskbar > .warn { background: var(--warn); }
+.diskbar > .bad { background: var(--bad); }
+.allfoot .linkbtn { flex: none; white-space: nowrap; }
+.picklist .pickrow.full label { opacity: .5; cursor: default; }

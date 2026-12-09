@@ -77,19 +77,7 @@ if command -v apt-get >/dev/null 2>&1; then
     out=$(apt-get update -qq 2>&1) || echo "pkg_refresh_failed=1"
     printf '%s\n' "$out" | grep -E '^(W|E|Err):' | head -n 20 | cut -c1-600 | sed 's/^/pkgwarn:/'
   fi
-  apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '/^Inst /{
-    name=$2; old="-"; new=$3
-    if ($3 ~ /^\[/) { old=$3; gsub(/\[|\]/, "", old); new=$4 }
-    gsub(/[()]/, "", new)
-    sec = ($0 ~ /[Ss]ecurity/) ? 1 : 0
-    # Where the new version comes from, e.g. "Debian:13.1/stable, Debian-Security:13/stable-security".
-    src = ""
-    if (match($0, /\([^)]*\)/)) {
-      src = substr($0, RSTART + 1, RLENGTH - 2)
-      sub(/^[^ ]+ */, "", src); sub(/ *\[[A-Za-z0-9_, -]*\]$/, "", src)
-    }
-    print "pkg:" name " " old " " new " " sec (src != "" ? " " src : "")
-  }'
+__APT_PENDING__
   # Held packages don't show up above; list the ones with a newer version.
   h=$(apt-mark showhold 2>/dev/null)
   if [ -n "$h" ]; then
@@ -139,6 +127,8 @@ else
   echo "pkgmgr=unknown"
 fi
 if [ -f /var/run/reboot-required ]; then echo "reboot_required=1"; fi
+# Size and free space of /, in KB: a full disk is the usual way updates break.
+df -Pk / 2>/dev/null | awk 'NR==2 { print "disk=" $2 " " $4 }'
 # lxcwatch itself runs here (deb or install.sh): automatic updates treat it carefully.
 if [ -d /opt/lxcwatch/venv ]; then echo "lxcwatch_host=1"; fi
 stale=$(__STALE__)
@@ -154,6 +144,56 @@ fi
 __DOCKER__
 echo "probe_ok=1"
 """
+
+# Pending apt updates as "pkg:<name> <installed or -> <new> <security 0/1> [<source>]".
+APT_PENDING = r"""  apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '/^Inst /{
+    name=$2; old="-"; new=$3
+    if ($3 ~ /^\[/) { old=$3; gsub(/\[|\]/, "", old); new=$4 }
+    gsub(/[()]/, "", new)
+    sec = ($0 ~ /[Ss]ecurity/) ? 1 : 0
+    # Where the new version comes from, e.g. "Debian:13.1/stable, Debian-Security:13/stable-security".
+    src = ""
+    if (match($0, /\([^)]*\)/)) {
+      src = substr($0, RSTART + 1, RLENGTH - 2)
+      sub(/^[^ ]+ */, "", src); sub(/ *\[[A-Za-z0-9_, -]*\]$/, "", src)
+    }
+    print "pkg:" name " " old " " new " " sec (src != "" ? " " src : "")
+  }'"""
+
+# A Proxmox node itself. Read-only: it doesn't refresh the package lists,
+# since Proxmox does that daily (pve-daily-update.timer). A newer kernel than
+# the running one (or than the pinned one, if a kernel is pinned) means the
+# node needs a reboot to use it.
+NODE_PROBE = r"""
+if [ -r /etc/os-release ]; then . /etc/os-release; fi
+echo "os=${PRETTY_NAME:-unknown}"
+echo "pve=$(pveversion 2>/dev/null | head -n1)"
+kr=$(uname -r)
+echo "kernel=$kr"
+kn=$(proxmox-boot-tool kernel list 2>/dev/null | awk '/^Pinned kernel:/ { getline; print $1 }')
+[ -n "$kn" ] || kn=$(ls /lib/modules 2>/dev/null | sort -V | tail -n 1)
+if [ -n "$kn" ] && [ "$kn" != "$kr" ]; then echo "kernel_installed=$kn"; fi
+if [ -f /var/run/reboot-required ]; then echo "reboot_required=1"; fi
+echo "uptime=$(cut -d. -f1 /proc/uptime)"
+df -Pk / 2>/dev/null | awk 'NR==2 { print "disk=" $2 " " $4 }'
+if command -v apt-get >/dev/null 2>&1; then
+  echo "pkgmgr=apt"
+__APT_PENDING__
+fi
+echo "probe_ok=1"
+""".replace("__APT_PENDING__", APT_PENDING)
+
+
+def parse_node(text: str) -> dict:
+    """The node probe's output: the fields a node shows on the dashboard."""
+    info = parse_probe(text)
+    extra = dict(line.split("=", 1) for line in text.splitlines() if line.startswith(("pve=", "uptime=")))
+    up = extra.get("uptime", "")
+    return {"os": info["os"], "pve": extra.get("pve") or None, "kernel": info["kernel"],
+            "kernel_installed": info["kernel_installed"], "reboot_required": info["reboot_required"],
+            "uptime": int(up) if up.isdigit() else None, "pkgmgr": info["pkgmgr"], "packages": info["packages"],
+            "disk_total_kb": info["disk_total_kb"], "disk_free_kb": info["disk_free_kb"], "probe_ok": info["probe_ok"]}
+
 
 # Docker: every container (compose labels say which project and service it
 # belongs to) and the images they run, with the digests each was pulled as.
@@ -183,7 +223,7 @@ KERNEL_CHECK = r"""kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V 2>
 
 def probe_script(refresh: bool, guest: str = "lxc") -> str:
     return (PROBE.replace("__REFRESH__", "1" if refresh else "0").replace("__GUEST__", guest).replace("__STALE__", STALE_PROCS)
-            .replace("__DEBIAN__", PROBE_DEBIAN).replace("__DOCKER__", PROBE_DOCKER.replace("__T__", '{{"\\t"}}')))
+            .replace("__DEBIAN__", PROBE_DEBIAN).replace("__APT_PENDING__", APT_PENDING).replace("__DOCKER__", PROBE_DOCKER.replace("__T__", '{{"\\t"}}')))
 
 
 # "W: Failed to fetch <url>  <reason>" (apt) and "WARNING: fetching <url>: <reason>" (apk).
@@ -236,6 +276,23 @@ def package_source(text: str) -> str | None:
     return ", ".join(out) or None
 
 
+# Disk space on /. Below DISK_MIN_FREE_MB, updates are refused (apt and the
+# community-scripts need room to unpack); from DISK_WARN_PCT full, or under
+# DISK_WARN_FREE_MB free, the dashboard warns.
+DISK_WARN_PCT = 90
+DISK_WARN_FREE_MB = 1024
+
+
+def disk_state(info: dict, min_free_mb: int) -> dict | None:
+    """{total_kb, free_kb, used_pct, level: ok|warn|low} for /, or None if unknown."""
+    total, free = info.get("disk_total_kb"), info.get("disk_free_kb")
+    if not total or free is None:
+        return None
+    used = round(100 * (total - free) / total)
+    level = "low" if free < min_free_mb * 1024 else "warn" if used >= DISK_WARN_PCT or free < DISK_WARN_FREE_MB * 1024 else "ok"
+    return {"total_kb": total, "free_kb": free, "used_pct": used, "level": level}
+
+
 def parse_probe(text: str) -> dict:
     info: dict = {
         "os": None,
@@ -256,6 +313,7 @@ def parse_probe(text: str) -> dict:
         "os_version": None,
         "os_codename": None,
         "disk_free_kb": None,
+        "disk_total_kb": None,
         "held": [],
         "held_upgrades": [],  # [{name, from, to}] held packages with a newer version
         "usr_unmerged": False,
@@ -339,6 +397,10 @@ def parse_probe(text: str) -> dict:
                 info["stale_procs"] = value.split()
             elif key == "held":
                 info["held"] = value.split()
+            elif key == "disk":
+                total, _, free = value.partition(" ")
+                if total.isdigit() and free.isdigit():
+                    info["disk_total_kb"], info["disk_free_kb"] = int(total), int(free)
             elif key == "disk_free_kb":
                 info["disk_free_kb"] = int(value) if value.isdigit() else None
             elif key == "usr_unmerged":

@@ -9,8 +9,9 @@ import httpx
 
 from .config import Config
 from .db import DB
+from . import history
 from .guest import AGENT_DOWN, TIMED_OUT, TYPES, exec_cmd, tool
-from .probe import parse_probe, probe_script
+from .probe import NODE_PROBE, parse_node, parse_probe, probe_script
 from .registry import Registry, compose_components
 from .release import debian_stable, release_info
 from .ssh import SSH
@@ -70,6 +71,7 @@ class Cluster:
         self.cluster_name: str | None = None
         self.node_info: list[dict] = []
         self.contact: dict = {"ok": None, "at": None, "error": None}
+        self.node_scanning: set[str] = set()
 
     def addr_override(self, node: str) -> str | None:
         return self.cfg.node_addresses.get(node)
@@ -165,10 +167,11 @@ class Cluster:
                         progress["done"] += 1
 
             try:
-                await asyncio.gather(*(one(ct) for ct in cts))
+                await asyncio.gather(self.scan_nodes(), *(one(ct) for ct in cts))
             finally:
                 self.scan_progress = None
             self.db.set("last_scan", json.dumps({"at": time.time(), "took": round(time.time() - started, 1), "count": len(cts)}))
+            self.db.prune_changes(time.time() - history.KEEP_DAYS * 86400)
 
     async def scan_one(self, vmid: int, rediscover: bool = True, fresh: bool = False, after_job: bool = False) -> None:
         """Scan one guest. `after_job`: a job just ended, so a VM's guest agent
@@ -228,12 +231,50 @@ class Cluster:
             for comp in info["components"]:
                 if comp["state"] == "outdated":
                     comp["first_seen"] = self.db.first_seen(f"{vmid}|{comp['name']}|{comp['target']}")
+            changes = history.diff(row.get("info"), info)
+            if changes:
+                now = time.time()
+                self.db.add_changes(vmid, changes, history.job_for(self.db.jobs(vmid, limit=3), now), now)
             self.db.save_scan(vmid, info, None)
         except Exception as e:
             log.warning("scan of %s failed: %s", vmid, e)
             self.db.save_scan(vmid, None, str(e))
         finally:
             self.scanning.discard(vmid)
+
+    # The Proxmox nodes themselves
+
+    def node_scans(self) -> dict[str, dict]:
+        """Last scan per node: {name: {info, error, scanned_at}}."""
+        try:
+            return json.loads(self.db.get("node_scans") or "{}")
+        except ValueError:
+            return {}
+
+    async def scan_nodes(self) -> None:
+        await asyncio.gather(*(self.scan_node(n["name"]) for n in self.node_info if n["online"]))
+
+    async def scan_node(self, name: str) -> None:
+        if name in self.node_scanning or self.is_busy(f"node:{name}") or name in self.cfg.ignore_nodes:
+            return
+        self.node_scanning.add(name)
+        try:
+            r = await self.ssh.run(await self.resolve(name), f"sh -c {shlex.quote(NODE_PROBE)}", timeout=120)
+            info = parse_node(r.out)
+            entry = {"info": info, "error": None} if info["probe_ok"] else {"info": None, "error": r.err.strip() or f"exited with {r.rc}"}
+        except Exception as e:
+            entry = {"info": None, "error": str(e)}
+        finally:
+            self.node_scanning.discard(name)
+        if entry["error"]:
+            log.warning("scan of node %s failed: %s", name, entry["error"])
+        scans = self.node_scans()
+        # Keep the last good result when a scan fails, with the error beside it.
+        if entry["info"] is None and name in scans:
+            entry["info"] = scans[name].get("info")
+        scans = {n: s for n, s in scans.items() if n in self.nodes or n == name}
+        scans[name] = {**entry, "scanned_at": time.time()}
+        self.db.set("node_scans", json.dumps(scans))
 
     async def _resolve(self, info: dict) -> None:
         checks = []

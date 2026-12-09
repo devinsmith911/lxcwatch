@@ -32,11 +32,12 @@ It's built for containers created with the [Proxmox VE community-scripts](https:
   - whether services need a restart to pick up updated libraries;
   - whether a newer Debian release is available.
 - **Updates from the browser.** It runs the community-script `update`, pulls new images for compose apps, upgrades packages, does Debian release upgrades (e.g. 12 → 13) or restarts the container, and streams the log live.
-- **Update all.** It updates apps, packages or both across every container that needs it, one container at a time.
+- **Update all.** It updates apps, packages or both across every container that needs it, one container at a time, in an order you can drag into place. Guests whose disk is nearly full are skipped instead of half-updated.
+- **Proxmox node updates.** It shows each node's pending packages and whether it needs a reboot for a new kernel, and can run the update for you. It never reboots a node.
 - **Snapshots and rollback.** It can take a snapshot before any update, or whenever you like, and roll back with one click.
 - **Notifications.** New updates can go to ntfy, Pushover, Slack or a webhook, set up under **Notifications** in the menu. lxcwatch also tells you when there's a new version of itself.
 - **Automatic updates, if you want them.** Off by default. Turn them on under **Automatic updates** in the menu, pick the days and maintenance window, and choose per container what gets installed: security packages, all packages, or the app and packages.
-- **Activity history.** See recent jobs across all containers, with their results and logs.
+- **Activity history.** See recent jobs across all containers, with their results and logs, and a year of version history for each container: which app versions, packages and releases changed, and when.
 - **A shell in each container.** **Shell** in a container's details opens a root terminal in the browser (`pct enter` on its node), for fixing an install by hand or running a one-off command.
 
 ## Screenshots
@@ -139,6 +140,7 @@ lxcwatch reads its settings from environment variables, which the package keeps 
 | `LXCWATCH_KEEP_SNAPSHOTS` | `3` | `lxcwatch-*` snapshots kept per container (`0` = keep all) |
 | `LXCWATCH_JOB_CONCURRENCY` | `2` | How many jobs can run at the same time |
 | `LXCWATCH_DOCKER_PRUNE` | `false` | Remove unused (dangling) images after updating compose apps |
+| `LXCWATCH_DISK_MIN_FREE_MB` | `500` | Updates are refused in a guest with less free space than this on `/`; the dashboard warns from 90% full or under 1 GB free |
 | `LXCWATCH_GITHUB_TOKEN` | — | Recommended once you have more than about 15 apps: GitHub allows 60 requests/hour without a token. It's also passed to `update` inside the containers, so app updates don't hit the limit either |
 | `LXCWATCH_NTFY_URL` / `_TOKEN` | — | ntfy topic URL and optional access token |
 | `LXCWATCH_PUSHOVER_TOKEN` / `_USER` | — | Pushover application token and user key. Long messages are cut to Pushover's 1024-character limit |

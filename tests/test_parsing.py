@@ -7,7 +7,7 @@ import time
 import pytest
 
 from lxcwatch.jobs import MARK, clean_line, node_script
-from lxcwatch.probe import PROBE, parse_probe, probe_script
+from lxcwatch.probe import parse_probe, probe_script
 from lxcwatch.upstream import Check, build_components, deb_upstream_version, package_components, parse_checks, strip_v
 
 HERE = os.path.dirname(__file__)
@@ -119,8 +119,8 @@ def test_package_sources_and_held():
 
 
 def _probe_awk(marker: str) -> str:
-    """The awk program in PROBE that follows `marker`, up to its closing quote."""
-    rest = PROBE.split(marker, 1)[1]
+    """The awk program in the probe that follows `marker`, up to its closing quote."""
+    rest = probe_script(False).split(marker, 1)[1]
     start = rest.index("awk '") + 5
     return rest[start:rest.index("'", start)]
 
@@ -684,7 +684,10 @@ def test_full_scan_reports_progress(tmp_path):
         if vmid == 102:
             raise RuntimeError("boom")  # a failed container still counts as done
 
-    c.discover, c.scan_one = discover, scan_one
+    async def scan_nodes():
+        pass
+
+    c.discover, c.scan_one, c.scan_nodes = discover, scan_one, scan_nodes
     with pytest.raises(RuntimeError):
         asyncio.run(c._scan_all())
     assert seen == [{"done": 0, "total": 3}, {"done": 1, "total": 3}, {"done": 2, "total": 3}]
