@@ -359,6 +359,8 @@ function SortHeader({ k }) {
 // error. The rest of the time it's in the connection menu.
 const scanNews = () => !!(state.error || state.data?.scan.running || state.data?.scan.error);
 
+export const searchTerms = () => state.q.toLowerCase().split(/\s+/).filter(Boolean);
+
 export function setSearch(q) {
   state.q = q;
   state.page = 1;
@@ -397,7 +399,7 @@ function SearchBox() {
   return html`<div class="search${state.q ? " has" : ""}">
     <span class="sicon"><${Icon}><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><//></span>
     <input type="text" id="q" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
-      placeholder=${phone ? "Name, ID, node, tag, app" : "Search name, ID, node, tag, app"} aria-label="Search guests by name, ID, node, tag, app or OS"
+      placeholder=${state.view === "nodes" ? "Node name, version, kernel" : phone ? "Name, ID, node, tag, app" : "Search name, ID, node, tag, app"} aria-label="Search guests by name, ID, node, tag, app or OS"
       value=${state.q} onInput=${e => setSearch(e.target.value)} onKeyDown=${key} onBlur=${blur} />
     ${state.q ? html`<button type="button" class="sclear" aria-label="Clear search" title="Clear search" onMouseDown=${e => e.preventDefault()} onClick=${() => { setSearch(""); document.querySelector("#q")?.focus(); }}>
       <${Icon}><path d="M18 6 6 18M6 6l12 12"/><//></button>` : html`<kbd class="skey hide-mobile" title="Press / to search">/</kbd>`}
@@ -438,9 +440,9 @@ const Toolbar = () => html`<div class=${`toolbar${searching() ? " searching" : "
   <label class="toggle chip hide-mobile"><input type="checkbox" id="hidestopped" checked=${state.hideStopped} onChange=${toggleSetting("hideStopped")} /> Hide stopped</label>
   <label class="toggle chip hide-mobile" title="Containers with no community-scripts update command and no docker compose apps"><input type="checkbox" id="hidenonscript" checked=${state.hideNonScript} onChange=${toggleSetting("hideNonScript")} /> Hide non-scripts</label>
   <span class="hide-mobile"><${ColumnPicker} /></span>
-  <button type="button" id="filterbtn" class="only-mobile tbtn${filtersOn() ? " on" : ""}" aria-label=${filtersOn() ? "Filter and sort (some are on)" : "Filter and sort"} title="Filter and sort"
+  <button type="button" id="filterbtn" disabled=${state.view === "nodes"} class="only-mobile tbtn${filtersOn() ? " on" : ""}" aria-label=${filtersOn() ? "Filter and sort (some are on)" : "Filter and sort"} title="Filter and sort"
     onClick=${() => openDialog("filters")}><${Icon}><path d="M4 6h16M7 12h10M10 18h4"/><//>${filtersOn() && html`<span class="ondot" aria-hidden="true"></span>`}</button>
-  <button type="button" id="selectbtn" class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
+  <button type="button" id="selectbtn" disabled=${state.view === "nodes"} class="only-mobile tbtn${state.selecting ? " on" : ""}" aria-pressed=${String(state.selecting)} aria-label="Select guests" title="Select guests"
     onClick=${toggleSelecting}><${Icon}><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/><//></button>
   <span class="spacer"></span>
   <div class="scanbar${scanNews() ? " news" : ""}">
@@ -791,8 +793,12 @@ const Guests = () => narrow() ? html`
   <${Stats} />
   <${Toolbar} />`;
 
-export const Dashboard = () => state.view === "nodes" ? html`<main>
-  <div class="pills viewonly"><${ViewSwitch} compact=${narrow()} /></div>
+export const Dashboard = () => state.view === "nodes" ? narrow() ? html`<main>
+  <${Toolbar} />
+  <div class="viewbar"><${ViewSwitch} compact /></div>
+  <${NodeList} />
+</main>` : html`<main>
+  <div class="pills viewonly"><${ViewSwitch} /></div>
   <${NodeList} />
 </main>` : html`<main>
   <${Guests} />
