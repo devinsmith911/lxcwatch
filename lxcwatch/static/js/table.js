@@ -110,10 +110,13 @@ const GUEST_TYPES = [["all", "All"], ["lxc", "LXCs"], ["qemu", "VMs"]];
 const bothTypes = () => { const cs = state.data?.containers || []; return cs.some(isVM) && cs.some(c => !isVM(c)); };
 const ofType = c => state.guestType === "all" || !bothTypes() || (c.type || "lxc") === state.guestType;
 
+// A new view starts at the top, so the toolbar (search, filters, Update all)
+// isn't left scrolled away under the header.
 function setView(v) {
   state.view = v;
   store("view", v);
   update();
+  scrollTo({ top: 0 });
 }
 
 function setGuestType(t) {
