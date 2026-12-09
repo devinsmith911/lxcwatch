@@ -162,3 +162,29 @@ def test_disk_line_names_its_mount():
     assert disk_state(info, 500)["mount"] == "/var"
     old = parse_probe("probe_ok=1\ndisk=2005460 1500000\n")  # before the mount was reported
     assert disk_state(old, 500)["mount"] == "/"
+
+
+def test_discovery_survives_a_restart(tmp_path):
+    import asyncio
+    from lxcwatch.cluster import Cluster
+
+    status = [{"type": "cluster", "name": "homelab"},
+              {"type": "node", "name": "pve1", "ip": "10.0.0.1", "online": 1, "local": 1},
+              {"type": "node", "name": "pve2", "ip": "10.0.0.2", "online": 1}]
+    cfg = SimpleNamespace(ignore_nodes=set(), node_addresses={}, pve_host="10.0.0.1")
+    db = DB(str(tmp_path))
+    c = Cluster(cfg, None, db, None)
+
+    async def pvesh(path, host=None, timeout=60):
+        return status if path == "/cluster/status" else []
+    c.pvesh = pvesh
+    asyncio.run(c.discover())
+
+    again = Cluster(cfg, None, db, None)  # a restart: nothing discovered yet
+    assert again.cluster_name == "homelab"
+    assert [n["name"] for n in again.node_info] == ["pve1", "pve2"]
+    assert again.addr("pve2") == "10.0.0.2"
+    assert again.contact["ok"] is True
+
+    cfg.ignore_nodes = {"pve2"}  # ignoring a node applies to the saved copy too
+    assert [n["name"] for n in Cluster(cfg, None, db, None).node_info] == ["pve1"]

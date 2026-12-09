@@ -72,6 +72,26 @@ class Cluster:
         self.node_info: list[dict] = []
         self.contact: dict = {"ok": None, "at": None, "error": None}
         self.node_scanning: set[str] = set()
+        self._load_discovery()
+
+    # The last discovery is kept in the database, so after a restart (an
+    # upgrade, say) the dashboard shows the cluster and its nodes as last seen
+    # instead of "connecting" until the next scan.
+    def _load_discovery(self) -> None:
+        try:
+            saved = json.loads(self.db.get("discovery") or "{}")
+        except ValueError:
+            return
+        if not saved:
+            return
+        self.nodes = {k: v for k, v in (saved.get("nodes") or {}).items() if k not in self.cfg.ignore_nodes}
+        self.node_info = [n for n in saved.get("node_info") or [] if n.get("name") not in self.cfg.ignore_nodes]
+        self.cluster_name = saved.get("cluster_name")
+        self.contact = saved.get("contact") or self.contact
+
+    def _save_discovery(self) -> None:
+        self.db.set("discovery", json.dumps({"nodes": self.nodes, "node_info": self.node_info,
+                                             "cluster_name": self.cluster_name, "contact": self.contact}))
 
     def addr_override(self, node: str) -> str | None:
         return self.cfg.node_addresses.get(node)
@@ -103,6 +123,7 @@ class Cluster:
             status = await self.pvesh("/cluster/status")
         except Exception as e:
             self.contact = {"ok": False, "at": time.time(), "error": str(e)}
+            self._save_discovery()
             raise
         self.contact = {"ok": True, "at": time.time(), "error": None}
         nodes, info = {}, []
@@ -116,6 +137,7 @@ class Cluster:
                              "online": bool(entry.get("online", 1)), "local": bool(entry.get("local"))})
         self.nodes = nodes
         self.node_info = sorted(info, key=lambda n: n["name"])
+        self._save_discovery()
         resources = await self.pvesh("/cluster/resources --type vm")
         cts = [r for r in resources if r.get("type") in TYPES and not r.get("template") and r.get("node") not in self.cfg.ignore_nodes]
         for ct in cts:

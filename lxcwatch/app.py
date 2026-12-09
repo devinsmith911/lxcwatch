@@ -105,12 +105,22 @@ async def scheduler() -> None:
         await asyncio.sleep(min(60, max(1, due - time.time())))
 
 
+async def refresh_discovery() -> None:
+    try:
+        await cluster.discover()
+    except Exception as e:
+        log.warning("startup discovery failed: %s", e)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     cluster.forget_ignored()
     jobs.resume()
     # Refresh lxcwatch's own update notice now rather than at the next scan.
     jobs._spawn(cluster.check_self_update())
+    # One quick look at the cluster (no guest scans), so nodes and the
+    # connection status are current within seconds of a restart.
+    jobs._spawn(refresh_discovery())
     task = asyncio.create_task(scheduler())
     auto_task = asyncio.create_task(auto_loop())
     yield
