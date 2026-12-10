@@ -69,8 +69,8 @@ function Connection() {
       ${conn.nodes.map(n => {
         const s = state.data.nodes?.find(x => x.name === n.name);
         return html`<button type="button" class="noderow" key=${n.name} title="Open ${n.name}: its own updates" onClick=${e => { e.currentTarget.closest("details").open = false; openNode(n.name); }}>
-          <span><span class="dot ${n.online ? "ok" : "bad"}"></span> ${n.name}${n.local && html` <span class="muted small">(entry)</span>`}</span>
-          <span class="nodeinfo">${s && html`<${NodeBadges} n=${s} />`}<span class="muted">${n.address}</span></span></button>`;
+          <span class="nodename"><span class="dot ${n.online ? "ok" : "bad"}"></span>${n.name}${n.local && html`<span class="muted small">(entry)</span>`}</span>
+          ${s && html`<span class="nodeinfo"><${NodeBadges} n=${s} /></span>`}<span class="muted nodeaddr">${n.address}</span></button>`;
       })}
       <${ScanRow} />
     </div>

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- On phones, the connection menu (the status dot in the header) could open half off the left edge of the screen. The header's menus now span the screen width, and each node in the connection menu shows its badges on a second line.
+
 ## 3.4.0 (2026-12-09)
 
 ### Changed

@@ -395,7 +395,10 @@ a.ext::after { content: " ↗"; font-size: .85em; }
   .activity .when { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
   header.hero .actions { flex-wrap: nowrap; gap: 6px; }
   .conn-long, .conn-short { display: none !important; }
-  .conn .pop { right: 0; left: auto; min-width: 260px; }
+  /* The header's menus hang from the header itself, across its width, so a
+     wide one (node badges) can't run off the left edge. */
+  header.hero .conn { position: static; }
+  header.hero .conn .pop { left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right)); top: calc(100% + 6px); width: auto; min-width: 0; max-height: calc(100dvh - 100% - 24px); overflow-y: auto; box-sizing: border-box; }
   .conn .pop .scanrow.only-mobile { display: flex !important; flex-direction: column; align-items: stretch; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
   .conn .pop .scanrow .scaninfo { white-space: normal; font-size: 12px; }
 
@@ -659,3 +662,12 @@ button.pkgbadge:hover, button.pkgbadge[aria-expanded="true"] { box-shadow: 0 0 0
   .colgrip::after { background: transparent; }
   th:hover .colgrip::after { background: var(--border); }
 }
+
+/* A node in the connection menu: the name and address on one line, what it
+   needs (badges) on the next. */
+.conn .pop .noderow { justify-content: flex-start; flex-wrap: wrap; row-gap: 3px; }
+.conn .pop .noderow .nodename { flex: 1; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.conn .pop .noderow .nodename .dot { margin: 0; }
+.conn .pop .noderow .nodeaddr { order: 2; white-space: nowrap; }
+.conn .pop .noderow .nodeinfo { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 4px; padding-left: 15px; }
+.conn .pop .noderow .nodeinfo:empty { display: none; }
