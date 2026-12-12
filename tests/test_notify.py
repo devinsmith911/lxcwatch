@@ -83,13 +83,14 @@ def test_fresh_scan_bypasses_older_cache_once(cfg):
     import time
     from lxcwatch.upstream import FRESH_SINCE, Upstream
     up = Upstream(cfg)
-    up._put(("release", "github", "a/b", None), "v1.0")
-    assert up._get(("release", "github", "a/b", None), 3600) == (True, "v1.0")
+    key = ("release", "github", "a/b", None)
+    up.cache.put(key, "v1.0")
+    assert up.cache.get(key, 3600) == (True, "v1.0")
     token = FRESH_SINCE.set(time.time() + 1)  # a manual scan that started after the entry was cached
     try:
-        assert up._get(("release", "github", "a/b", None), 3600) == (False, None)
-        up._cache[("release", "github", "a/b", None)] = (time.time() + 2, "v1.1")  # refetched during this scan
-        assert up._get(("release", "github", "a/b", None), 3600) == (True, "v1.1")  # reused by other containers
+        assert up.cache.get(key, 3600) == (False, None)
+        up.cache._data[key] = (time.time() + 2, "v1.1")  # refetched during this scan
+        assert up.cache.get(key, 3600) == (True, "v1.1")  # reused by other containers
     finally:
         FRESH_SINCE.reset(token)
     asyncio.run(up.close())

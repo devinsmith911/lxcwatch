@@ -12,24 +12,21 @@ forge for its latest release.
 """
 
 import asyncio
-import contextvars
 import logging
 import re
 import shlex
 import time
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
+from .cache import FRESH_SINCE, TTLCache
 from .config import Config
 
 log = logging.getLogger(__name__)
 
-# Set while a manual scan runs: cache entries older than this count as
-# missing, so each repo/script is fetched fresh once per scan (and shared by
-# every container in it). Scheduled scans leave it unset and use the cache.
-FRESH_SINCE: contextvars.ContextVar[float | None] = contextvars.ContextVar("fresh_since", default=None)
+__all__ = ["FRESH_SINCE"]  # re-exported: cluster.py sets it for manual scans
 
 
 def version_tuple(version: str | None) -> tuple[int, ...] | None:
@@ -40,11 +37,48 @@ def version_tuple(version: str | None) -> tuple[int, ...] | None:
         return None
     return tuple(int(p) for p in parts)
 
+
+def safe_url(url: str | None) -> str | None:
+    """`url` if it's a plain http(s) link, else None. Guests report some of
+    the links the dashboard shows (an apt package's Homepage, for one), and a
+    javascript: or data: URL there must never become a link."""
+    if not url or not isinstance(url, str) or any(c.isspace() or c in "\"'<>`" for c in url):
+        return None
+    parts = urlsplit(url)
+    return url if parts.scheme in ("http", "https") and parts.hostname else None
+
+
+def is_retired(script_state: dict | None) -> bool:
+    """community-scripts reports a removed script as state "deleted", or found: false with a message."""
+    s = script_state or {}
+    return s.get("state") == "deleted" or (s.get("found") is False and bool(s.get("message")))
+
+
+def _pkg_core(version: str) -> str:
+    """The part of a package version that changes with a new upstream release:
+    no epoch (1:), packaging revision (-2, -r3) or stable/rebuild suffix (+deb13u1, +b1)."""
+    v = re.sub(r"^\d+:", "", version)
+    v = re.sub(r"-[^-]*$", "", v)
+    return re.sub(r"[+~](deb\d+u\d+|b\d+)$", "", v)
+
+
+def pkg_change(p: dict) -> str:
+    """What kind of change a pending package update is: "new" (not installed
+    yet), "patch" (same upstream version: a packaging or security fix) or "version"."""
+    if not p.get("from"):
+        return "new"
+    return "patch" if _pkg_core(p["from"]) == _pkg_core(p.get("to") or "") else "version"
+
+
 CHECK_RE = re.compile(r"\bcheck_for_(gh|codeberg|gl)_release\b(.*)")
 ASSIGN_RE = re.compile(r"""^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"$`]*"|'[^']*'|[^\s;#"'$`]+)\s*(?:#.*)?$""")
 VAR_RE = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$")
 FORGES = {"gh": "github", "codeberg": "codeberg", "gl": "gitlab"}
 DEAD_BASES = ("git.community-scripts.org", "tteck/Proxmox")
+# Where a guest's /usr/bin/update may point lxcwatch for its ct script, besides
+# LXCWATCH_SCRIPTS_BASE. The guest picks the URL, so it's held to these.
+SCRIPT_HOSTS = ("raw.githubusercontent.com",)
+SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 RETRY_DELAY = 2.0  # seconds before retrying a failed ct script fetch
 
 
@@ -302,7 +336,7 @@ def package_components(pkgs: list[dict], names: list[str | None], pending: list[
             "state": "outdated" if p["name"] in upgrades else "current",
             # Debian versions carry epochs and revisions; release tags don't.
             "notes_installed": deb_upstream_version(p["version"]), "notes_target": deb_upstream_version(target),
-            "homepage": p.get("homepage"),
+            "homepage": safe_url(p.get("homepage")),
             "package_url": f"{packages_site}/{codename}/{p['name']}" if packages_site and codename and not p["origin"] else None,
             **links,
         })
@@ -333,93 +367,112 @@ def _check(r: httpx.Response) -> None:
     r.raise_for_status()
 
 
+def stable_releases(releases: list[dict], tag_prefix: str | None = None):
+    """Published, non-prerelease releases (newest first, as the forges list
+    them), optionally only those whose tag starts with `tag_prefix`."""
+    for rel in releases:
+        if rel.get("draft") or rel.get("prerelease") or rel.get("upcoming_release"):
+            continue
+        if tag_prefix and not (rel.get("tag_name") or "").startswith(tag_prefix):
+            continue
+        yield rel
+
+
+SCRIPT_TTL = 6 * 3600
+RELEASE_TTL = 3 * 3600
+
+
 class Upstream:
     """Cached access to ct scripts, forge releases and script status."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.http = httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "lxcwatch"})
-        self._cache: dict[tuple, tuple[float, object]] = {}
+        self.cache = TTLCache()
         # (forge, repo, tag) -> publish date (ISO), noted whenever we read a release.
         self.published: dict[tuple[str, str, str], str] = {}
 
     async def close(self) -> None:
         await self.http.aclose()
 
-    def _get(self, key: tuple, ttl: float):
-        hit = self._cache.get(key)
-        since = FRESH_SINCE.get()
-        if hit and time.time() - hit[0] < ttl and (since is None or hit[0] >= since):
-            return True, hit[1]
-        return False, None
-
-    def _put(self, key: tuple, value):
-        self._cache[key] = (time.time(), value)
-        return value
+    def _allowed_base(self, base: str) -> bool:
+        own = self.cfg.scripts_base.rstrip("/")
+        if base == own or base.startswith(own + "/"):
+            return True
+        u = urlsplit(base)
+        return (u.scheme == "https" and u.hostname in SCRIPT_HOSTS and not u.username and not u.password
+                and u.port is None and not u.query and not u.fragment and safe_url(base) is not None)
 
     def script_base(self, base: str | None) -> str:
-        if not base or any(dead in base for dead in DEAD_BASES):
-            return self.cfg.scripts_base
-        return base.rstrip("/")
+        """Where to fetch ct scripts from: the base the guest's /usr/bin/update
+        names, if it's an allowed one, else LXCWATCH_SCRIPTS_BASE."""
+        base = (base or "").rstrip("/")
+        if not base or any(dead in base for dead in DEAD_BASES) or not self._allowed_base(base):
+            return self.cfg.scripts_base.rstrip("/")
+        return base
 
     async def ct_script(self, base: str | None, name: str) -> str | None:
+        if not SCRIPT_NAME_RE.match(name or ""):
+            return None
         url = f"{self.script_base(base)}/ct/{name}.sh"
         key = ("script", url)
-        hit, value = self._get(key, 6 * 3600)
+        hit, value = self.cache.get(key, SCRIPT_TTL)
         if hit:
             return value
+
         # raw.githubusercontent.com fails now and then. Without the script a
         # container has no release checks, and its app shows as untracked until
         # the next scan, so retry once and then fall back to the last good copy.
-        for attempt in range(2):
-            try:
-                r = await self.http.get(url)
-                if r.status_code == 404:
-                    return self._put(key, None)
-                r.raise_for_status()
-                return self._put(key, r.text)
-            except httpx.HTTPError as e:
-                if attempt == 0:
-                    await asyncio.sleep(RETRY_DELAY)
-                    continue
-                stale = self._cache.get(key)
-                if stale and stale[1] is not None:
-                    log.warning("fetching %s failed (%s); using the copy from %s", url, error_text(e),
-                                time.strftime("%H:%M", time.localtime(stale[0])))
-                    return stale[1]
-                raise
+        async def fetch():
+            for attempt in range(2):
+                try:
+                    r = await self.http.get(url)
+                    if r.status_code == 404:
+                        return self.cache.put(key, None)
+                    r.raise_for_status()
+                    return self.cache.put(key, r.text)
+                except httpx.HTTPError as e:
+                    if attempt == 0:
+                        await asyncio.sleep(RETRY_DELAY)
+                        continue
+                    stale = self.cache.peek(key)
+                    if stale and stale[1] is not None:
+                        log.warning("fetching %s failed (%s); using the copy from %s", url, error_text(e),
+                                    time.strftime("%H:%M", time.localtime(stale[0])))
+                        return stale[1]
+                    raise
+
+        return await self.cache.once(key, fetch)
 
     async def latest(self, forge: str, repo: str, tag_prefix: str | None = None) -> str | None:
         key = ("release", forge, repo, tag_prefix)
-        hit, value = self._get(key, 3 * 3600)
+        hit, value = self.cache.get(key, RELEASE_TTL)
         if hit:
             return value
-        base, headers = self._api(forge, repo)
-        tag = None
-        if forge != "gitlab" and not tag_prefix:
-            r = await self.http.get(f"{base}/releases/latest", headers=headers)
-            if r.status_code == 200:
-                rel = r.json()
-                tag = rel.get("tag_name")
-                if tag and rel.get("published_at"):
-                    self.published[(forge, repo, tag)] = rel["published_at"]
-            elif r.status_code != 404:
-                _check(r)
-        if tag is None:
+
+        async def fetch():
+            base, headers = self._api(forge, repo)
+            if forge != "gitlab" and not tag_prefix:
+                r = await self.http.get(f"{base}/releases/latest", headers=headers)
+                if r.status_code == 200:
+                    rel = r.json()
+                    tag = rel.get("tag_name")
+                    if tag:
+                        if rel.get("published_at"):
+                            self.published[(forge, repo, tag)] = rel["published_at"]
+                        return self.cache.put(key, tag)
+                elif r.status_code != 404:
+                    _check(r)
             r = await self.http.get(f"{base}/releases", params={"per_page": 50}, headers=headers)
             _check(r)
-            for rel in r.json():
-                if rel.get("draft") or rel.get("prerelease") or rel.get("upcoming_release"):
-                    continue
-                name = rel.get("tag_name") or ""
-                if tag_prefix and not name.startswith(tag_prefix):
-                    continue
-                tag = name
-                when = rel.get("published_at") or rel.get("released_at")
-                if when:
-                    self.published[(forge, repo, tag)] = when
-                break
-        return self._put(key, tag)
+            rel = next(stable_releases(r.json(), tag_prefix), None)
+            tag = (rel.get("tag_name") or "") if rel else None
+            when = rel and (rel.get("published_at") or rel.get("released_at"))
+            if tag is not None and when:
+                self.published[(forge, repo, tag)] = when
+            return self.cache.put(key, tag)
+
+        return await self.cache.once(key, fetch)
 
     def _api(self, forge: str, repo: str) -> tuple[str, dict]:
         if forge == "github":
@@ -434,55 +487,63 @@ class Upstream:
     async def releases(self, forge: str, repo: str) -> list[dict]:
         """Recent stable releases, newest first, normalised across forges."""
         key = ("releases", forge, repo)
-        hit, value = self._get(key, 3 * 3600)
+        hit, value = self.cache.get(key, RELEASE_TTL)
         if hit:
             return value
-        base, headers = self._api(forge, repo)
-        r = await self.http.get(f"{base}/releases", params={"per_page": 50}, headers=headers)
-        _check(r)
-        out = []
-        for rel in r.json():
-            if rel.get("draft") or rel.get("prerelease") or rel.get("upcoming_release"):
-                continue
-            tag = rel.get("tag_name") or ""
-            if forge == "gitlab":
-                url = (rel.get("_links") or {}).get("self") or repo_links(forge, repo, tag)["release_url"]
-                published = rel.get("released_at")
-                body = rel.get("description") or ""
-            else:
-                url = rel.get("html_url") or repo_links(forge, repo, tag)["release_url"]
-                published = rel.get("published_at") or rel.get("created_at")
-                body = rel.get("body") or ""
-            out.append({"tag": tag, "name": rel.get("name") or tag, "url": url, "published": published,
-                        "notes": body[:6000], "notes_truncated": len(body) > 6000})
-        return self._put(key, out)
+
+        async def fetch():
+            base, headers = self._api(forge, repo)
+            r = await self.http.get(f"{base}/releases", params={"per_page": 50}, headers=headers)
+            _check(r)
+            out = []
+            for rel in stable_releases(r.json()):
+                tag = rel.get("tag_name") or ""
+                if forge == "gitlab":
+                    url = (rel.get("_links") or {}).get("self")
+                    published, body = rel.get("released_at"), rel.get("description") or ""
+                else:
+                    url = rel.get("html_url")
+                    published, body = rel.get("published_at") or rel.get("created_at"), rel.get("body") or ""
+                out.append({"tag": tag, "name": rel.get("name") or tag,
+                            "url": safe_url(url) or repo_links(forge, repo, tag)["release_url"], "published": published,
+                            "notes": body[:6000], "notes_truncated": len(body) > 6000})
+            return self.cache.put(key, out)
+
+        return await self.cache.once(key, fetch)
 
     async def lxcwatch_latest(self) -> dict | None:
         """lxcwatch's own latest release: {"version", "url"} (cached 6 hours)."""
         if not self.cfg.releases_url:
             return None
         key = ("lxcwatch",)
-        hit, value = self._get(key, 6 * 3600)
+        hit, value = self.cache.get(key, SCRIPT_TTL)
         if hit:
             return value
-        try:
-            r = await self.http.get(self.cfg.releases_url, timeout=10)
-            r.raise_for_status()
-            data = r.json()
-            value = {"version": (data.get("tag_name") or "").lstrip("vV"), "url": data.get("html_url")}
-        except (httpx.HTTPError, ValueError):
-            return None  # try again next scan rather than caching a failure
-        return self._put(key, value)
+
+        async def fetch():
+            try:
+                r = await self.http.get(self.cfg.releases_url, timeout=10)
+                r.raise_for_status()
+                data = r.json()
+            except (httpx.HTTPError, ValueError):
+                return None  # try again next scan rather than caching a failure
+            return self.cache.put(key, {"version": (data.get("tag_name") or "").lstrip("vV"), "url": safe_url(data.get("html_url"))})
+
+        return await self.cache.once(key, fetch)
 
     async def script_state(self, slug: str) -> dict | None:
         """Whether community-scripts still maintains this script (e.g. 'deleted')."""
         key = ("state", slug)
-        hit, value = self._get(key, 6 * 3600)
+        hit, value = self.cache.get(key, SCRIPT_TTL)
         if hit:
             return value
-        try:
-            r = await self.http.get(f"{self.cfg.website_url}/api/update-info", params={"slug": slug}, timeout=8)
-            value = r.json() if r.status_code == 200 else None
-        except (httpx.HTTPError, ValueError):
-            value = None
-        return self._put(key, value)
+
+        async def fetch():
+            try:
+                r = await self.http.get(f"{self.cfg.website_url}/api/update-info", params={"slug": slug}, timeout=8)
+                value = r.json() if r.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):
+                value = None
+            return self.cache.put(key, value)
+
+        return await self.cache.once(key, fetch)

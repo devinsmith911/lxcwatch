@@ -25,6 +25,7 @@ def make_app(monkeypatch, fake_cmd: str | None = None):
     from fastapi.testclient import TestClient
     import lxcwatch.app as app_module
     app_module = importlib.reload(app_module)
+    app_module.init()
     app_module.db.upsert_seen(101, "pve1", "kuma", "running", "")
     app_module.db.upsert_seen(102, "pve1", "off", "stopped", "")
 

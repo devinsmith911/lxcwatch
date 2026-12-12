@@ -1,10 +1,12 @@
 // The container details panel in the drawer.
-import { AUTO_POLICIES, Ext, Icon, KIND_LABEL, diskLow, fmtKB, STEP_BADGE, api, canAppUpdate, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, update } from "./core.js";
-import { attempt, openDetails, openJob, refresh, runJob, setAutoPolicy, startUpdate } from "./actions.js";
+import { AUTO_POLICIES, Ext, Icon, KIND_LABEL, Link, diskLow, fmtKB, STEP_BADGE, api, canAppUpdate, container, isVM, duration, fmtWhen, html, jobBadge, pkgChange, post, retired, sharedPrefix, state, toast, update } from "./core.js";
+import { ask, attempt, openDetails, openJob, refresh, runJob, setAutoPolicy, startUpdate } from "./actions.js";
 import { openReleaseUpgrade, openSettings, openSnapshot } from "./dialogs.js";
 import { openShell } from "./shell.js";
 
-const BAD_BOX = "border-color:color-mix(in srgb, var(--bad) 35%, var(--border));background:color-mix(in srgb, var(--bad) 6%, var(--panel))";
+// "CT 101" or "VM 200", for questions about one guest.
+const guestLabel = vmid => `${isVM(container(vmid) || {}) ? "VM" : "CT"} ${vmid}`;
+
 const when = t => new Date(t * 1000).toLocaleString();
 
 // A row of labelled facts at the top of a details panel.
@@ -92,8 +94,8 @@ function Component({ dr, x }) {
   const target = x.target ?? "?";
   const notes = x.state === "outdated" && x.repo && (!compose || x.target_tag);
   return html`<div class="comp-d"><div class="head"><span><b>${compose ? x.service : x.name}</b> ${badge}</span>${" "}
-    <span class="small">installed ${x.installed ?? "?"} · target ${x.release_url ? html`<a href=${x.release_url} target="_blank" rel="noopener">${target}</a>` : target}${
-      x.upstream && x.upstream !== x.target && html` · upstream ${x.upstream_url ? html`<a href=${x.upstream_url} target="_blank" rel="noopener">${x.upstream}</a>` : x.upstream}`}</span></div>
+    <span class="small">installed ${x.installed ?? "?"} · target ${x.release_url ? html`<${Link} href=${x.release_url}>${target}<//>` : target}${
+      x.upstream && x.upstream !== x.target && html` · upstream ${x.upstream_url ? html`<${Link} href=${x.upstream_url}>${x.upstream}<//>` : x.upstream}`}</span></div>
     ${links.length > 0 && html`<div class="links">${links}</div>`}
     ${compose && x.state === "unknown" && x.error && html`<div class="err small">${x.error}</div>`}
     ${notes && html`<${ReleaseNotes} dr=${dr} x=${x} />`}</div>`;
@@ -159,29 +161,29 @@ function ComposeApps({ dr, c }) {
 
 function Stale({ c }) {
   const repos = c.pkg_refresh_errors || [];
-  return html`<div class="whatsnew small" style=${BAD_BOX}>
+  return html`<div class="whatsnew small bad">
     <b>${repos.length ? `${repos.length === 1 ? "A package source" : `${repos.length} package sources`} couldn't be refreshed` : "The package lists couldn't be refreshed"}</b>, so the container may have updates that aren't listed here.
-    ${repos.length > 0 && html`<div class="list" style="margin-top:6px">${repos.map(r => html`<div key=${r.repo}><code>${r.repo}</code><span class="badge bad">${r.reason}</span></div>`)}</div>`}
-    ${repos.some(r => r.reason === "signature check failed") && html`<div class="muted" style="margin-top:6px">A failed signature check usually means the repo's signing key changed or uses SHA1, which current Debian rejects. Download the vendor's current key over the keyring file the source's <code>signed-by</code> points to.</div>`}
-    ${c.pkg_warnings?.length > 0 && html`<details style="margin-top:6px"><summary class="muted">apt output</summary><pre class="log" style="max-height:200px">${c.pkg_warnings.join("\n")}</pre></details>`}
+    ${repos.length > 0 && html`<div class="list mt">${repos.map(r => html`<div key=${r.repo}><code>${r.repo}</code><span class="badge bad">${r.reason}</span></div>`)}</div>`}
+    ${repos.some(r => r.reason === "signature check failed") && html`<div class="muted mt">A failed signature check usually means the repo's signing key changed or uses SHA1, which current Debian rejects. Download the vendor's current key over the keyring file the source's <code>signed-by</code> points to.</div>`}
+    ${c.pkg_warnings?.length > 0 && html`<details class="mt"><summary class="muted">apt output</summary><pre class="log short">${c.pkg_warnings.join("\n")}</pre></details>`}
   </div>`;
 }
 
 async function clearFailures(e, vmid) {
   const btn = e.currentTarget;
-  if (!confirm(`Dismiss the failure flag in CT ${vmid}? The install log stays.`)) return;
+  if (!await ask(`Dismiss the failure flag in ${guestLabel(vmid)}? The install log stays.`, { ok: "Dismiss" })) return;
   btn.disabled = true;
   try { await post(`/api/containers/${vmid}/clear-failures`); await refresh(); }
-  catch (err) { alert(err.message); }
+  catch (err) { toast(err.message); }
   btn.disabled = false;
 }
 
 function Failure({ c, f }) {
-  return html`<div class="whatsnew small" style=${f.superseded ? "" : BAD_BOX}>
+  return html`<div class=${`whatsnew small${f.superseded ? "" : " bad"}`}>
     <div class="head"><b>A community-script failed in this container${f.code != null ? ` (exit ${f.code})` : ""}${f.at ? `, ${when(f.at)}` : ""}</b>${" "}
       <button disabled=${!!c.job} onClick=${e => clearFailures(e, c.vmid)}>Dismiss</button></div>
     <div class="muted">${f.superseded && html`<span class="badge ok">resolved</span> A later run succeeded, so this is no longer flagged as a problem. `}Left behind as <code>/root/${f.file}</code>. A successful app update clears it too.</div>
-    ${f.errinfo.length > 0 && html`<pre class="log" style="margin-top:8px;max-height:240px">${f.errinfo.join("\n")}</pre>`}
+    ${f.errinfo.length > 0 && html`<pre class="log short mt">${f.errinfo.join("\n")}</pre>`}
   </div>`;
 }
 
@@ -192,11 +194,11 @@ function AutoPanel({ c }) {
   const resume = () => attempt(() => post(`/api/containers/${c.vmid}/auto/resume`).then(refresh));
   let note = null;
   if (a.paused) {
-    note = html`<div class="whatsnew small" style=${BAD_BOX}>
+    note = html`<div class="whatsnew small bad">
       <div class="head"><span><b>Paused</b>: ${a.paused_reason || "an automatic update failed"}. A successful manual update resumes it too.</span>${" "}
         <button onClick=${resume}>Resume</button></div></div>`;
   } else if (a.policy !== "off" && !g.enabled) {
-    note = html`<p class="muted small">Automatic updates are turned off in <a href="#" onClick=${e => { e.preventDefault(); openSettings(); }}>Settings</a>, so nothing runs yet.</p>`;
+    note = html`<p class="muted small">Automatic updates are turned off in <button type="button" class="linkbtn inline" onClick=${openSettings}>Settings</button>, so nothing runs yet.</p>`;
   } else if (a.policy !== "off" && g.next_at) {
     note = html`<p class="muted small">Next window: ${fmtWhen(g.next_at)}${c.lxcwatch_host ? ". lxcwatch runs in this container: its own package and restarts are left to you." : ""}</p>`;
   }
@@ -209,17 +211,18 @@ function AutoPanel({ c }) {
   </div>`;
 }
 
-function rollBack(vmid, name) {
-  if (!confirm(`Roll CT ${vmid} back to ${name}? Everything changed since that snapshot is lost. The container is restarted if it was running.`)) return;
+async function rollBack(vmid, name) {
+  const what = guestLabel(vmid), kind = isVM(container(vmid) || {}) ? "VM" : "container";
+  if (!await ask(`Roll ${what} back to ${name}? Everything changed since that snapshot is lost. The ${kind} is restarted if it was running.`, { title: "Roll back", ok: "Roll back", danger: true })) return;
   runJob(`/api/containers/${vmid}/snapshots/${encodeURIComponent(name)}/rollback`, vmid);
 }
 
 async function deleteSnapshot(e, vmid, name) {
   const btn = e.currentTarget;
-  if (!confirm(`Delete snapshot ${name} of CT ${vmid}?`)) return;
+  if (!await ask(`Delete snapshot ${name} of ${guestLabel(vmid)}?`, { ok: "Delete", danger: true })) return;
   btn.disabled = true;
   try { await api(`/api/containers/${vmid}/snapshots/${encodeURIComponent(name)}`, { method: "DELETE" }); openDetails(vmid); }
-  catch (err) { alert(err.message); btn.disabled = false; }
+  catch (err) { toast(err.message); btn.disabled = false; }
 }
 
 function Snapshots({ dr, c }) {
@@ -277,9 +280,8 @@ async function rescan(c) {
   refresh();
 }
 
-function restart(vmid) {
-  const c = state.data.containers.find(x => x.vmid === vmid);
-  if (!confirm(`Restart ${isVM(c) ? "VM" : "CT"} ${vmid}? Its services will be briefly unavailable.`)) return;
+async function restart(vmid) {
+  if (!await ask(`Restart ${guestLabel(vmid)}? Its services will be briefly unavailable.`, { ok: "Restart" })) return;
   runJob(`/api/containers/${vmid}/restart`, vmid);
 }
 
@@ -330,9 +332,9 @@ export function Details({ dr }) {
       <${Ext} href=${c.script_url}>ct/${c.script}.sh<//></div>`}
     ${own.length ? html`<div class="list">${own.map(x => html`<${Component} key=${x.name} dr=${dr} x=${x} />`)}</div>` : !c.compose?.length && html`<p class="muted">No tracked app versions.</p>`}
     <${ComposeApps} dr=${dr} c=${c} />
-    ${retired(c) && html`<div class="whatsnew small" style=${BAD_BOX}>
+    ${retired(c) && html`<div class="whatsnew small bad">
       <b>The ${c.script} script was retired by community-scripts.</b> ${c.script_state.message || ""}
-      <div class="muted" style="margin-top:4px">If it was replaced by another script, its update may ask a question before switching over (Jellyseerr and Overseerr ask to migrate to Seerr). lxcwatch can't answer prompts, so run <code>update</code> once yourself in the container's console, then rescan.</div></div>`}
+      <div class="muted mt-s">If it was replaced by another script, its update may ask a question before switching over (Jellyseerr and Overseerr ask to migrate to Seerr). lxcwatch can't answer prompts, so run <code>update</code> once yourself in the container's console, then rescan.</div></div>`}
     ${missing.length > 0 && html`<p class="whatsnew small">${missing.map((x, i) => html`${i > 0 && " "}<b>${x.name}</b> has no version file (<code>${x.version_file}</code>) yet, so lxcwatch can't tell which version is installed. This is normal right after a script migration. The next app update installs the latest release and records it.`)}</p>`}
     ${(c.failures || []).map(f => html`<${Failure} key=${f.file} c=${c} f=${f} />`)}
     ${c.restart_needed && html`<p class="whatsnew small"><b>Restart needed.</b>${" "}
@@ -341,11 +343,11 @@ export function Details({ dr }) {
     ${c.release && html`<h3>Release upgrade</h3><div class="whatsnew small"><div class="head">
       <span><b>Debian ${c.release.current} (${c.release.from}) → ${c.release.target} (${c.release.to})</b> is available${c.release.target < c.release.stable ? `, one step towards Debian ${c.release.stable}` : ""}.</span>${" "}
       <button class="primary" disabled=${!running || busy} onClick=${() => openReleaseUpgrade(c)}>Upgrade to Debian ${c.release.target}</button></div>
-      <div class="muted" style="margin-top:4px">Runs pre-checks first. Switches the official Debian sources, upgrades every package and restarts the container.</div></div>`}
+      <div class="muted mt-s">Runs pre-checks first. Switches the official Debian sources, upgrades every package and restarts the container.</div></div>`}
     <h3>Pending packages (${c.pkg_count})</h3>
     ${c.pkg_stale && html`<${Stale} c=${c} />`}
     ${c.packages.length ? html`<${Packages} dr=${dr} c=${c} />` : html`<p class="muted">No pending packages.</p>`}
-    ${c.held_upgrades?.length > 0 && html`<p class="small muted" style="margin:12px 0 6px"><b>Held back (${c.held_upgrades.length}).</b> These have newer versions but are held with <code>apt-mark hold</code>, so updates leave them alone.</p>
+    ${c.held_upgrades?.length > 0 && html`<p class="small muted heldnote"><b>Held back (${c.held_upgrades.length}).</b> These have newer versions but are held with <code>apt-mark hold</code>, so updates leave them alone.</p>
       <${PkgTable} rows=${c.held_upgrades} held />`}
     <h3>Automatic updates</h3>
     <${AutoPanel} c=${c} />

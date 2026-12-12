@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from lxcwatch.jobs import app_plan, compose_cmd, node_script
+from lxcwatch.jobs import app_plan, compose_script, node_script
 from lxcwatch.probe import PROBE_DOCKER, parse_probe, probe_script
 from lxcwatch.registry import Registry, best_version_tag, compose_components, local_digests, parse_ref
 from lxcwatch.upstream import Upstream
@@ -217,8 +217,8 @@ def run_compose(tmp_path, ps_out: str, fail_pull: str = "", prune: bool = False)
     (bindir / "sleep").chmod(0o755)
     proj = tmp_path / "my app"
     proj.mkdir(exist_ok=True)
-    cmd = compose_cmd([{"name": "app", "working_dir": str(proj), "config_files": [str(proj / "compose.yaml")]},
-                       {"name": "gone", "working_dir": str(tmp_path / "missing"), "config_files": []}], prune)
+    cmd = "sh -c " + shlex.quote(compose_script([{"name": "app", "working_dir": str(proj), "config_files": [str(proj / "compose.yaml")]},
+                       {"name": "gone", "working_dir": str(tmp_path / "missing"), "config_files": []}], prune))
     log = tmp_path / "log"
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "LOG": str(log), "PS_OUT": ps_out, "FAIL_PULL": fail_pull}
     r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, env=env, timeout=60)

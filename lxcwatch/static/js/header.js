@@ -1,9 +1,9 @@
 // The top bar: update badge, connection status and the settings menu.
-import { Icon, ago, api, html, state, store, stored, update } from "./core.js";
-import { openActivity, openNode } from "./actions.js";
+import { Icon, ago, html, post, safeUrl, state, store, stored, update } from "./core.js";
+import { ask, openActivity, openNode } from "./actions.js";
 import { NodeBadges } from "./nodes.js";
 import { openNotifications, openSettings } from "./dialogs.js";
-import { ScanInfo, scanNow } from "./table.js";
+import { ScanInfo, scanNow } from "./toolbar.js";
 
 const THEMES = ["system", "light", "dark"];
 let theme = stored("theme", "system");
@@ -36,14 +36,20 @@ function setWidth(w) {
   update();
 }
 
-async function signOut() {
-  try { await api("/api/logout", { method: "POST" }); } catch {}
+async function signOut(everywhere = false) {
+  try { await post("/api/logout", { everywhere }); } catch {}
   location.replace("/login");
+}
+
+// Ends every signed-in browser, including this one.
+async function signOutEverywhere() {
+  document.querySelector("#menu").open = false;
+  if (await ask("Sign out every browser signed in to lxcwatch, including this one?", { title: "Sign out everywhere", ok: "Sign out everywhere", danger: true })) signOut(true);
 }
 
 function SelfUpdate() {
   const su = state.data?.self_update;
-  return html`<a id="selfupdate" class="selfupdate" target="_blank" rel="noopener" hidden=${!su} href=${su?.url || undefined}
+  return html`<a id="selfupdate" class="selfupdate" target="_blank" rel="noopener" hidden=${!su} href=${safeUrl(su?.url)}
     title=${su ? `lxcwatch ${su.version} is out (you have ${su.current}). Upgrade with apt update && apt upgrade.` : undefined}>
     ${su && html`<span class="lbl-long">${su.version} available</span><span class="lbl-short">↑ ${su.version}</span>`}</a>`;
 }
@@ -65,7 +71,7 @@ function Connection() {
       ${conn.cluster && html`<div><span class="muted">Cluster</span><span>${conn.cluster}</span></div>`}
       <div><span class="muted">Last contact</span><span>${conn.at ? ago(conn.at) : "never"}</span></div>
       ${conn.error && html`<div class="err small">${conn.error}</div>`}
-      ${conn.nodes.length > 0 && html`<hr style="border:0;border-top:1px solid var(--border)" />`}
+      ${conn.nodes.length > 0 && html`<hr />`}
       ${conn.nodes.map(n => {
         const s = state.data.nodes?.find(x => x.name === n.name);
         return html`<button type="button" class="noderow" key=${n.name} title="Open ${n.name}: its own updates" onClick=${e => { e.currentTarget.closest("details").open = false; openNode(n.name); }}>
@@ -114,7 +120,8 @@ function Menu() {
       <hr />
       <button id="settingsbtn" class="menuitem" onClick=${openSettings}><${Icon}><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/><//>Automatic updates</button>
       <button id="notifybtn" class="menuitem" onClick=${openNotifications}><${Icon}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><//>Notifications</button>
-      ${!email && html`<button id="logoutbtn" class="menuitem" onClick=${signOut}><${Icon}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/><//>Sign out</button>`}
+      ${!email && html`<button id="logoutbtn" class="menuitem" onClick=${() => signOut()}><${Icon}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/><//>Sign out</button>`}
+      ${!email && html`<button id="logoutall" class="menuitem" onClick=${signOutEverywhere}><${Icon}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/><path d="M3 3l18 18"/><//>Sign out everywhere</button>`}
     </div>
   </details>`;
 }

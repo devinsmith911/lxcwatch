@@ -1,4 +1,7 @@
 :root {
+  /* Phone width: below it the table becomes cards. core.js reads this; the
+     @media (max-width: 760px) queries below must match it (CSS can't use a var there). */
+  --narrow: 760px;
   --r: 8px; --r-lg: 12px; --r-in: 6px;
   color-scheme: light;
   --bg: #f3f5fb; --panel: #ffffff; --text: #1b1f2a; --muted: #636c80; --border: #dde2ee;
@@ -111,8 +114,10 @@ input[type=search] { font: inherit; padding: 5px 10px; border: 1px solid var(--b
 .activity .row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .activity .row:last-child { border-bottom: 0; }
 .activity .what { min-width: 0; }
-.activity .what a { color: var(--text); font-weight: 600; cursor: pointer; }
+.activity .what .linkbtn { color: var(--text); font-size: inherit; font-weight: 600; }
 .activity .meta { color: var(--muted); font-size: 12px; }
+/* The remaining !important rules are show/hide utilities: they must win over
+   whatever display a component sets. */
 .only-mobile { display: none !important; }
 .scanbar { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .toggle:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
@@ -237,6 +242,29 @@ td.c-actions .actions { justify-content: flex-end; }
 .comp { white-space: nowrap; }
 .arrow { color: var(--warn); font-weight: 600; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.actions.end { justify-content: flex-end; }
+/* Dialog buttons: the primary one first in the markup (Enter picks it), shown last. */
+.actions.rev { flex-direction: row-reverse; justify-content: flex-start; }
+dialog form > h3:first-child { margin-top: 0; }
+.asktext { max-width: 440px; }
+button.primary.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.mt-s { margin-top: 4px; }
+.mt { margin-top: 6px; }
+.mt-l { margin-top: 18px; }
+.mb { margin-bottom: 10px; }
+.block { display: block; }
+.pad { padding: 10px; }
+.lead { margin-top: -4px; }
+.heldnote { margin: 12px 0 6px; }
+pre.log.short { max-height: 240px; }
+.linkbtn.inline { font-size: inherit; }
+.conn .pop hr { border: 0; border-top: 1px solid var(--border); }
+.nodecard.emptysearch { cursor: default; }
+/* Short messages in place of alert(): bottom centre, above the bulk bar. */
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100% - 24px)); padding: 10px 12px 10px 14px; border-radius: var(--r-lg); background: var(--text); color: var(--panel); box-shadow: 0 8px 28px rgba(0,0,0,.25); font-size: 13px; }
+.toast button { all: unset; cursor: pointer; opacity: .7; padding: 0 4px; font-size: 16px; line-height: 1; }
+.toast button:hover, .toast button:focus-visible { opacity: 1; }
+body:has(.bulk.show) .toast { bottom: 90px; }
 .bulk { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 10px 14px; display: none; gap: 10px; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 6; flex-wrap: wrap; max-width: calc(100% - 32px); }
 .bulk.show { display: flex; }
 /* Covers the main area while the side panel is open; clicking it closes the panel. */
@@ -319,12 +347,13 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 a.ext::after { content: " ↗"; font-size: .85em; }
 .links { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-top: 4px; }
-.comp-d { display: block !important; }
+.list > .comp-d { display: block; }
 .comp-d .head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .rel { border-top: 1px dashed var(--border); padding: 6px 0; }
 .rel:first-child { border-top: 0; }
 .rel summary { cursor: pointer; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .rel pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.5 ui-monospace, Menlo, monospace; background: var(--chip); padding: 10px; border-radius: var(--r); margin: 6px 0 0; max-height: 360px; overflow: auto; }
+.whatsnew.bad { border-color: color-mix(in srgb, var(--bad) 35%, var(--border)); background: color-mix(in srgb, var(--bad) 6%, var(--panel)); }
 .whatsnew { margin-top: 8px; padding: 8px 10px; border-radius: var(--r); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); }
 /* The shell: a terminal over the whole page. */
 .shellwrap { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 24px; }
@@ -485,7 +514,7 @@ a.ext::after { content: " ↗"; font-size: .85em; }
   .pkgt { display: block; }
   .pkgr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "n n n k" "i x a a" "s s s s"; border-top: 1px solid var(--border); padding: 6px 10px; column-gap: 6px; }
   .pkgr.pkgh + .pkgr { border-top: 0; }
-  .pkgr > *, .pkgr > :first-child { padding: 0; border-top: 0; background: none !important; }
+  .pkgr > *, .pkgr > :first-child, .pkgr.sec > *, .pkgr.pkgh > * { padding: 0; border-top: 0; background: none; }
   .pkgr.sec { background: color-mix(in srgb, var(--bad) 7%, transparent); }
   .pkgr.pkgh { display: none; }
   .pkgr .n { grid-area: n; font-weight: 500; }

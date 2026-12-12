@@ -1,14 +1,15 @@
 // Entry point: draws the page and keeps it up to date.
-import { html, onUpdate, render, state } from "./core.js";
-import { closeDrawer, refresh } from "./actions.js";
+import { Toast, html, onUpdate, render, state } from "./core.js";
+import { closeDrawer, startPolling } from "./actions.js";
 import { Dialogs } from "./dialogs.js";
 import { Drawer } from "./drawer.js";
 import { Header } from "./header.js";
+import { closePkgs } from "./pkgpop.js";
 import { Shell } from "./shell.js";
-import { Dashboard, closePkgs } from "./table.js";
+import { Dashboard } from "./table.js";
 
 const root = document.querySelector("#app");
-const draw = () => render(html`<${Header} /><${Dashboard} /><${Drawer} /><${Dialogs} /><${Shell} />`, root);
+const draw = () => render(html`<${Header} /><${Dashboard} /><${Drawer} /><${Dialogs} /><${Shell} /><${Toast} />`, root);
 // Several changes in one event only redraw once.
 let queued = false;
 onUpdate(() => {
@@ -34,10 +35,10 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "Escape" && state.pkgPop) return closePkgs();
-  if (e.key === "Escape" && state.drawer && !document.querySelector("#confirm[open]")) closeDrawer();
+  // Escape in a dialog closes the dialog, not the drawer under it.
+  if (e.key === "Escape" && state.drawer && !document.querySelector("dialog[open]")) closeDrawer();
 });
 // The package popover is placed against its badge, so it can't follow a scroll.
 addEventListener("scroll", e => { if (state.pkgPop && !e.target.closest?.(".pkgpop")) closePkgs(); }, true);
 
-refresh();
-setInterval(refresh, 5000);
+startPolling();

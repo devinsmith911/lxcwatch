@@ -66,6 +66,7 @@ def client(cfg):
     from fastapi.testclient import TestClient
     import lxcwatch.app as app_module
     app_module = importlib.reload(app_module)
+    app_module.init()
     return TestClient(app_module.app, base_url="http://testserver")
 
 
@@ -167,7 +168,7 @@ def test_failure_superseded_by_later_success(client):
 def test_manual_snapshot_api(client, monkeypatch):
     import lxcwatch.app as app_module
     started = []
-    monkeypatch.setattr(app_module.jobs, "_spawn", lambda coro: (started.append(coro), coro.close()))
+    monkeypatch.setattr(app_module.jobs, "spawn", lambda coro: (started.append(coro), coro.close()))
     db = app_module.db
     db.upsert_seen(120, "pve1", "stopped-ct", "stopped", "")
     auth = {"Authorization": "Basic " + base64.b64encode(b"admin:s3cret").decode(), **H}
@@ -214,6 +215,7 @@ def access_client(cfg, monkeypatch, rsa_key):
     monkeypatch.setenv("LXCWATCH_CF_ACCESS_AUD", AUD)
     monkeypatch.setenv("LXCWATCH_CF_ACCESS_EMAILS", "Me@Example.com, other@example.com")
     app_module = importlib.reload(app_module)
+    app_module.init()
     async def fetch():
         return jwks(rsa_key)
     monkeypatch.setattr(app_module.auth, "_fetch_access_jwks", fetch)
@@ -289,6 +291,7 @@ def test_access_off_ignores_its_settings(access_client, rsa_key, monkeypatch):
     assert access_client.get("/api/containers", headers=h).status_code == 200
     monkeypatch.setenv("LXCWATCH_CF_ACCESS_ENABLED", "false")
     app_module = importlib.reload(app_module)
+    app_module.init()
     fetches = []
     async def fetch():
         fetches.append(1)

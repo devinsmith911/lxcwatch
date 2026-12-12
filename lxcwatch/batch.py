@@ -134,9 +134,9 @@ class Batches:
             step["status"], step["note"] = "skipped", "no package manager found"
             return
         # Another job on this container (e.g. started by hand): wait for it.
-        while self.jobs.busy(step["vmid"]):
+        if self.jobs.busy(step["vmid"]):
             step["note"] = "waiting for another job on this container"
-            await asyncio.sleep(2)
+            await self.jobs.wait_until_free(step["vmid"])
         step["note"] = None
         try:
             job_id = self.jobs.start(step["vmid"], step["kind"], step.get("snapshot", opts.get("snapshot", False)),

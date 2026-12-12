@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sign in · lxcwatch</title>
-<script>try { const t = JSON.parse(localStorage.getItem("lxcwatch.theme")); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
+<script src="/theme.js"></script>
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -68,40 +68,6 @@ main { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16
     <div class="error" id="error" role="alert"></div>
   </form>
 </main>
-<script>
-const form = document.getElementById("form");
-const error = document.getElementById("error");
-const submit = document.getElementById("submit");
-document.getElementById(document.getElementById("username").value ? "password" : "username").focus();
-
-// Only follow relative paths back into lxcwatch, never off-site.
-function nextUrl() {
-  const next = new URLSearchParams(location.search).get("next") || "/";
-  return next.startsWith("/") && !next.startsWith("//") ? next : "/";
-}
-
-form.addEventListener("submit", async ev => {
-  ev.preventDefault();
-  error.classList.remove("show");
-  submit.disabled = true;
-  submit.textContent = "Signing in…";
-  try {
-    const r = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Requested-With": "lxcwatch" },
-      body: JSON.stringify({ username: form.username.value.trim(), password: form.password.value }),
-    });
-    if (r.ok) return location.replace(nextUrl());
-    const body = await r.json().catch(() => ({}));
-    error.textContent = body.detail || `Sign in failed (${r.status})`;
-  } catch (e) {
-    error.textContent = "Can't reach lxcwatch.";
-  }
-  error.classList.add("show");
-  submit.disabled = false;
-  submit.textContent = "Sign in";
-  form.password.select();
-});
-</script>
+<script src="/login.js"></script>
 </body>
 </html>

@@ -1,36 +1,52 @@
 // The side drawer and what it can show: job logs and recent activity. details.js has the third.
-import { Icon, KIND_LABEL, duration, html, jobBadge, state, update, useEffect, useRef, useState } from "./core.js";
+import { Icon, KIND_LABEL, duration, html, jobBadge, state, trackPointer, update, useEffect, useRef, useState } from "./core.js";
 import { closeDrawer, openActivity, openDetails, openJob, openNode, refresh } from "./actions.js";
 import { Details, DetailsActions } from "./details.js";
 import { NodeActions, NodeDetails } from "./nodes.js";
 
 // ---- Job log: streamed straight into the <pre>, since logs can be long ----
+// Lines arriving together are added once per frame. A reconnect replays the
+// log from the start, so each (re)connection starts with an empty <pre>.
 function JobLog({ dr }) {
   const [status, setStatus] = useState({ text: "connecting…", cls: "warn" });
   const pre = useRef();
   useEffect(() => {
     const es = new EventSource(`/api/jobs/${encodeURIComponent(dr.id)}/stream`);
-    dr.stop = () => es.close();
-    es.onopen = () => setStatus(s => ({ ...s, text: "running" }));
-    es.onmessage = ev => {
+    let lines = [], frame = 0;
+    const flush = () => {
+      frame = 0;
       const el = pre.current;
+      if (!el || !lines.length) return;
       const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
-      el.textContent += JSON.parse(ev.data) + "\n";
+      el.append(lines.join("\n") + "\n");
+      lines = [];
       if (stick) el.scrollTop = el.scrollHeight;
+    };
+    const stop = () => { es.close(); cancelAnimationFrame(frame); };
+    dr.stop = stop;
+    es.onopen = () => {
+      lines = [];
+      pre.current?.replaceChildren();
+      setStatus(s => ({ ...s, text: "running" }));
+    };
+    es.onmessage = ev => {
+      lines.push(JSON.parse(ev.data));
+      if (!frame) frame = requestAnimationFrame(flush);
     };
     es.addEventListener("done", ev => {
       const r = JSON.parse(ev.data);
+      flush();
       setStatus({ text: r.status + (r.rc != null && r.rc !== 0 ? ` (exit ${r.rc})` : ""), cls: r.status === "success" ? "ok" : "bad" });
-      es.close();
+      stop();
       refresh();
     });
     es.onerror = () => { if (es.readyState === EventSource.CLOSED) setStatus(s => ({ ...s, text: "disconnected" })); };
-    return () => es.close();
+    return stop;
   }, []);
-  return html`<div class="actions" style="margin-bottom:10px"><span id="jstatus" class="badge ${status.cls}">${status.text}</span>
+  return html`<div class="actions mb"><span id="jstatus" class="badge ${status.cls}">${status.text}</span>
       ${dr.from === "activity" ? html`<button onClick=${openActivity}>Back to activity</button>`
         : dr.node ? html`<button onClick=${() => openNode(dr.node)}>Back to node</button>`
-        : dr.vmid ? html`<button onClick=${() => openDetails(dr.vmid)}>Back to container</button>` : null}</div>
+        : dr.vmid ? html`<button onClick=${() => openDetails(dr.vmid)}>Back to guest</button>` : null}</div>
     <pre class="log" id="jlog" ref=${pre}></pre>`;
 }
 
@@ -57,7 +73,7 @@ function JobRow({ j, name }) {
   const node = j.kind === "node", what = changed(j.changes);
   return html`<div class="row">
     <span class="when">${new Date(j.created_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
-    <span class="what">${node ? html`<a onClick=${() => openNode(j.node)}>${j.node}</a>` : html`<a onClick=${() => openDetails(j.vmid)}>${j.vmid} · ${name || "(removed)"}</a>`}${" "}
+    <span class="what">${node ? html`<button type="button" class="linkbtn" onClick=${() => openNode(j.node)}>${j.node}</button>` : html`<button type="button" class="linkbtn" onClick=${() => openDetails(j.vmid)}>${j.vmid} · ${name || "(removed)"}</button>`}${" "}
       <span class="meta">· ${node ? "Proxmox node update" : KIND_LABEL[j.kind] || j.kind}${j.auto ? " (automatic)" : ""}${ended ? ` · ${duration(ended - j.created_at)}` : ""}</span>
       ${what && html`<div class="meta changed">${what}</div>`}</span>
     <span class="actions"><span class="badge ${jobBadge(j.status)}">${j.status}${j.rc != null && j.rc !== 0 ? ` (${j.rc})` : ""}</span><button onClick=${() => openJob(j.id, node ? null : j.vmid, "activity", node ? j.node : null)}>Log</button></span>
@@ -68,7 +84,7 @@ function Activity({ dr }) {
   const names = Object.fromEntries((state.data?.containers || []).map(c => [c.vmid, c.name]));
   const all = dr.jobs || [];
   const rows = all.filter(j => jobMatches(j, dr.filter));
-  return html`<div class="actions" style="margin-bottom:10px">${Object.entries(JOB_FILTERS).map(([f, label]) => html`
+  return html`<div class="actions mb">${Object.entries(JOB_FILTERS).map(([f, label]) => html`
       <label class="toggle chip" key=${f}><input type="radio" name="jobfilter" checked=${dr.filter === f} onChange=${() => setJobFilter(dr, f)} /> ${label} <span class="muted">${all.filter(j => jobMatches(j, f)).length}</span></label>`)}</div>
     ${dr.error ? html`<p class="err">${dr.error}</p>` : !dr.jobs ? html`<p class="muted">Loading…</p>`
       : rows.length ? html`<div class="list activity">${rows.map(j => html`<${JobRow} key=${j.id} j=${j} name=${names[j.vmid]} />`)}</div><p class="muted small">Showing the latest ${all.length} jobs.</p>`
@@ -84,24 +100,20 @@ function swipeStart(e) {
   if (e.touches.length !== 1 || e.target.closest("pre, .term, input, select, textarea")) return;
   const panel = e.currentTarget, t0 = e.touches[0], x0 = t0.clientX, y0 = t0.clientY;
   let dx = 0, dragging = null;
-  const move = ev => {
-    const t = ev.touches[0];
-    dx = Math.max(0, t.clientX - x0);
-    if (dragging === null && Math.abs(t.clientX - x0) + Math.abs(t.clientY - y0) > 10) dragging = t.clientX - x0 > Math.abs(t.clientY - y0) * 1.5;
-    if (!dragging) return;
-    panel.style.transition = "none";
-    panel.style.transform = `translateX(${dx}px)`;
-  };
-  const end = () => {
-    panel.removeEventListener("touchmove", move);
-    panel.removeEventListener("touchend", end);
-    panel.removeEventListener("touchcancel", end);
-    panel.style.transition = panel.style.transform = "";
-    if (dragging && dx > Math.min(120, panel.offsetWidth / 3)) closeDrawer();
-  };
-  panel.addEventListener("touchmove", move, { passive: true });
-  panel.addEventListener("touchend", end);
-  panel.addEventListener("touchcancel", end);
+  trackPointer(panel, {
+    move: ev => {
+      const t = ev.touches[0];
+      dx = Math.max(0, t.clientX - x0);
+      if (dragging === null && Math.abs(t.clientX - x0) + Math.abs(t.clientY - y0) > 10) dragging = t.clientX - x0 > Math.abs(t.clientY - y0) * 1.5;
+      if (!dragging) return;
+      panel.style.transition = "none";
+      panel.style.transform = `translateX(${dx}px)`;
+    },
+    done: () => {
+      panel.style.transition = panel.style.transform = "";
+      if (dragging && dx > Math.min(120, panel.offsetWidth / 3)) closeDrawer();
+    },
+  }, "touch");
 }
 
 export function Drawer() {

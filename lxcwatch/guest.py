@@ -16,6 +16,13 @@ script prints that file's new lines every couple of seconds (`gx` below).
 import shlex
 
 TYPES = ("lxc", "qemu")
+# apt keeps a container's own config files when a package ships new ones.
+APT_OPTS = "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+
+
+def guest_type(row: dict | None) -> str:
+    """A guest record's type: lxc or qemu."""
+    return (row or {}).get("type") or "lxc"
 
 # The JSON `qm guest exec` prints: out-data, err-data, exitcode (missing if the
 # command outlived --timeout, when only a pid comes back).

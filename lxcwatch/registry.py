@@ -18,9 +18,11 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import httpx
 
+from .cache import MAX_AGE
 from .upstream import FORGE_HOSTS, FORGE_URL_RE, Upstream, error_text, repo_links
 
 log = logging.getLogger(__name__)
@@ -96,11 +98,28 @@ class RegistryError(httpx.HTTPError):
     pass
 
 
+def realm_allowed(realm: str, ref: ImageRef) -> bool:
+    """Where a registry may send us for a token. The registry (and so its
+    challenge) comes from an image reference inside a guest, so only follow
+    https realms, or plain http on the registry's own host (a LAN registry)."""
+    u = urlsplit(realm)
+    if not u.hostname or u.username or u.password:
+        return False
+    if u.scheme == "https":
+        return True
+    registry_host = urlsplit("//" + ref.registry).hostname
+    return u.scheme == "http" and u.hostname == registry_host
+
+
 class Registry:
     """Registry lookups, cached alongside the release data in Upstream."""
 
     def __init__(self, upstream: Upstream):
         self.up = upstream
+
+    @property
+    def cache(self):
+        return self.up.cache
 
     @property
     def http(self) -> httpx.AsyncClient:
@@ -111,12 +130,12 @@ class Registry:
             return None  # basic auth: needs credentials we don't have
         params = dict(CHALLENGE_RE.findall(challenge))
         realm = params.pop("realm", None)
-        if not realm:
+        if not realm or not realm_allowed(realm, ref):
             return None
         params.setdefault("scope", f"repository:{ref.repo}:pull")
         key = ("regtoken", realm, params.get("service"), params["scope"])
-        hit = self.up._cache.get(key)
-        if hit and time.time() - hit[0] < hit[1][1]:
+        hit = self.cache.peek(key)
+        if hit and time.time() < hit[1][1]:
             return hit[1][0]
         r = await self.http.get(realm, params=params, timeout=15)
         if r.status_code != 200:
@@ -125,7 +144,7 @@ class Registry:
         token = data.get("token") or data.get("access_token")
         if token:
             # Tokens usually last 5 minutes; reuse them for a little less.
-            self.up._cache[key] = (time.time(), (token, max(30, int(data.get("expires_in") or 300) - 30)))
+            self.cache.put(key, (token, time.time() + max(30, int(data.get("expires_in") or 300) - 30)))
         return token
 
     async def _request(self, method: str, url: str, ref: ImageRef, accept: str = ACCEPT) -> httpx.Response:
@@ -147,41 +166,49 @@ class Registry:
     async def digest(self, ref: ImageRef) -> str:
         """The digest ref's tag points at now."""
         key = ("image", ref.registry, ref.repo, ref.tag)
-        hit, value = self.up._get(key, DIGEST_TTL)
+        hit, value = self.cache.get(key, DIGEST_TTL)
         if hit:
             return value
-        url = f"{ref.api}/manifests/{ref.tag}"
-        r = await self._request("HEAD", url, ref)
-        digest = r.headers.get("docker-content-digest")
-        if not digest:
-            # Not every registry sends the header on HEAD. The digest is the
-            # hash of the manifest exactly as served.
-            r = await self._request("GET", url, ref)
-            digest = r.headers.get("docker-content-digest") or "sha256:" + hashlib.sha256(r.content).hexdigest()
-        return self.up._put(key, digest)
+
+        async def fetch():
+            url = f"{ref.api}/manifests/{ref.tag}"
+            r = await self._request("HEAD", url, ref)
+            digest = r.headers.get("docker-content-digest")
+            if not digest:
+                # Not every registry sends the header on HEAD. The digest is the
+                # hash of the manifest exactly as served.
+                r = await self._request("GET", url, ref)
+                digest = r.headers.get("docker-content-digest") or "sha256:" + hashlib.sha256(r.content).hexdigest()
+            return self.cache.put(key, digest)
+
+        return await self.cache.once(key, fetch)
 
     async def hub_tags(self, ref: ImageRef) -> dict[str, list[str]]:
         """Docker Hub: digest -> tag names, for the most recently pushed tags."""
         key = ("hubtags", ref.repo)
-        hit, value = self.up._get(key, TAGS_TTL)
+        hit, value = self.cache.get(key, TAGS_TTL)
         if hit:
             return value
-        ns, _, name = ref.repo.partition("/")
-        r = await self.http.get(f"https://hub.docker.com/v2/namespaces/{ns}/repositories/{name}/tags",
-                                params={"page_size": 100, "ordering": "last_updated"}, timeout=15)
-        r.raise_for_status()
-        out: dict[str, list[str]] = {}
-        for t in r.json().get("results") or []:
-            if t.get("digest") and t.get("name"):
-                out.setdefault(t["digest"], []).append(t["name"])
-        return self.up._put(key, out)
+
+        async def fetch():
+            ns, _, name = ref.repo.partition("/")
+            r = await self.http.get(f"https://hub.docker.com/v2/namespaces/{ns}/repositories/{name}/tags",
+                                    params={"page_size": 100, "ordering": "last_updated"}, timeout=15)
+            r.raise_for_status()
+            out: dict[str, list[str]] = {}
+            for t in r.json().get("results") or []:
+                if t.get("digest") and t.get("name"):
+                    out.setdefault(t["digest"], []).append(t["name"])
+            return self.cache.put(key, out)
+
+        return await self.cache.once(key, fetch)
 
     async def label_version(self, ref: ImageRef, digest: str, os: str | None, arch: str | None) -> str | None:
         """org.opencontainers.image.version of the image at digest, for this platform."""
         key = ("imgver", ref.registry, ref.repo, digest, os, arch)
-        hit = self.up._cache.get(key)  # a digest never changes, so no fresh refetch
+        hit, value = self.cache.get(key, MAX_AGE, fresh=False)  # a digest never changes, so no fresh refetch
         if hit:
-            return hit[1]
+            return value
         r = await self._request("GET", f"{ref.api}/manifests/{digest}", ref)
         doc = r.json()
         if doc.get("mediaType") in INDEX_TYPES or "manifests" in doc:
@@ -189,15 +216,15 @@ class Registry:
                        if (m.get("platform") or {}).get("os") == (os or "linux")
                        and (m.get("platform") or {}).get("architecture") == (arch or "amd64")]
             if not entries:
-                return self.up._put(key, None)
+                return self.cache.put(key, None)
             r = await self._request("GET", f"{ref.api}/manifests/{entries[0]['digest']}", ref)
             doc = r.json()
         config = (doc.get("config") or {}).get("digest")
         if not config:
-            return self.up._put(key, None)
+            return self.cache.put(key, None)
         r = await self._request("GET", f"{ref.api}/blobs/{config}", ref, accept="*/*")
         labels = ((r.json().get("config") or {}).get("Labels")) or {}
-        return self.up._put(key, labels.get("org.opencontainers.image.version"))
+        return self.cache.put(key, labels.get("org.opencontainers.image.version"))
 
 
 def short(digest: str | None) -> str:

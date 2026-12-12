@@ -45,6 +45,7 @@ export const state = {
   view: stored("view", "guests") === "nodes" ? "nodes" : "guests",
   guestType: ["all", "lxc", "qemu"].includes(stored("guestType", "all")) ? stored("guestType", "all") : "all",
   pkgPop: null,  // the package popover: {vmid, pinned, below, above, left}
+  toast: null,  // a message at the bottom of the page: {text, key}
   selecting: false,  // phones: cards show checkboxes, and a tap selects instead of opening Details
   showCount: SHOW_STEP,  // phones: how many cards to show before "Show more"
 };
@@ -54,8 +55,10 @@ let redraw = () => {};
 export const onUpdate = fn => { redraw = fn; };
 export const update = () => redraw();
 
-// Phone width: the table becomes cards. Matches the CSS breakpoint.
-const narrowQuery = matchMedia("(max-width: 760px)");
+// Phone width: the table becomes cards. The width is --narrow in app.css, next
+// to the media queries that use it.
+const NARROW = getComputedStyle(document.documentElement).getPropertyValue("--narrow").trim() || "760px";
+const narrowQuery = matchMedia(`(max-width: ${NARROW})`);
 export const narrow = () => narrowQuery.matches;
 narrowQuery.addEventListener("change", () => { if (!narrow()) state.selecting = false; update(); });
 
@@ -63,11 +66,20 @@ function toLogin() {
   location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
 }
 
+// The error a failed request reports. FastAPI's validation errors (422) give
+// `detail` as a list of {loc, msg}.
+function errorText(body, r) {
+  const d = body?.detail;
+  if (Array.isArray(d)) return d.map(x => x?.msg ? `${(x.loc || []).filter(p => p !== "body").join(".")}: ${x.msg}`.replace(/^: /, "") : String(x)).join("; ");
+  if (typeof d === "string" && d) return d;
+  return typeof body === "string" && body.trim() ? body.trim().slice(0, 300) : r.statusText || `HTTP ${r.status}`;
+}
+
 export async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "X-Requested-With": "lxcwatch", "Content-Type": "application/json", ...(opts.headers || {}) } });
   if (r.status === 401) { toLogin(); throw new Error("Signed out"); }
   const body = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
-  if (!r.ok) throw new Error(body?.detail || body || r.statusText);
+  if (!r.ok) throw new Error(errorText(body, r));
   return body;
 }
 export const post = (path, body) => api(path, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -110,6 +122,9 @@ export const AUTO_POLICIES = [
 ];
 export const AUTO_NAME = Object.fromEntries(AUTO_POLICIES.map(([k, , long]) => [k, long]));
 
+// LXCs and VMs in a list of guests.
+export const guestCounts = cs => { const qemu = cs.filter(c => c.type === "qemu").length; return { all: cs.length, qemu, lxc: cs.length - qemu }; };
+
 // Rules for reading a container record.
 export const needsUpdate = c => c.outdated > 0 || c.pkg_count > 0;
 export const isVM = c => c.type === "qemu";
@@ -123,8 +138,8 @@ export const notScript = c => !!c.os && !canAppUpdate(c);
 export const isUnknown = c => c.status === "running" && !notScript(c) && (!c.scanned_at || !c.os
   || (c.components.length > 0 && c.components.every(x => x.state === "unknown" || x.state === "untracked")));
 export const rowState = c => c.status !== "running" ? "stopped" : c.pkg_security ? "security" : needsUpdate(c) ? "outdated" : isUnknown(c) || notScript(c) || c.pkg_stale ? "unknown" : "current";
-// community-scripts reports removed scripts as state "deleted" or found: false with a message.
-export const retired = c => !!c.script_state && (c.script_state.state === "deleted" || (c.script_state.found === false && !!c.script_state.message));
+// The server works out whether community-scripts retired the script.
+export const retired = c => !!c.retired;
 // "pve-manager/9.1.1/42db4a6c (running kernel: …)" → "Proxmox VE 9.1.1".
 export const pveLabel = n => n.pve ? n.pve.split(" ")[0].replace("pve-manager/", "Proxmox VE ").replace(/\/[0-9a-f]+$/, "") : null;
 
@@ -143,13 +158,9 @@ export function sharedPrefix(from, to) {
   return n;
 }
 
-// The upstream part of a package version: no epoch (1:), packaging revision
-// (-2, -r3) or stable/rebuild suffix (+deb13u1, +b1).
-const upstreamOf = v => v.replace(/^\d+:/, "").replace(/-[^-]*$/, "").replace(/[+~](deb\d+u\d+|b\d+)$/, "");
-
-// What kind of change a package update is: "new" (not installed yet), "patch"
-// (same upstream version, a packaging or security fix) or "version".
-export const pkgChange = p => !p.from ? "new" : upstreamOf(p.from) === upstreamOf(p.to) ? "patch" : "version";
+// What kind of change a package update is, as the server worked it out: "new"
+// (not installed yet), "patch" (a packaging or security fix) or "version".
+export const pkgChange = p => p.change || (p.from ? "version" : "new");
 
 // Sizes given in KB, the way df reports them.
 export const fmtKB = kb => kb >= 1024 * 1024 * 10 ? `${Math.round(kb / 1024 / 1024)} GB` : kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`;
@@ -159,5 +170,48 @@ export const DiskBadge = ({ d }) => !d || d.level === "ok" ? null : d.level === 
   ? html`<span class="badge bad" title="Only ${fmtKB(d.free_kb)} free on ${d.mount || "/"}. Updates are refused until there's more room.">disk full · ${fmtKB(d.free_kb)} free</span>`
   : html`<span class="badge warn" title="${fmtKB(d.free_kb)} free of ${fmtKB(d.total_kb)} on ${d.mount || "/"}">disk ${d.used_pct}% full</span>`;
 
-export const Ext = ({ href, class: cls = "ext", children, title }) => html`<a class=${cls} href=${href} target="_blank" rel="noopener" title=${title}>${children}</a>`;
+// Only http(s) links: some URLs come from inside guests (an apt package's
+// homepage, say), and a javascript: one must never become a link.
+export function safeUrl(url) {
+  if (typeof url !== "string" || !url) return undefined;
+  try { return ["http:", "https:"].includes(new URL(url, location.href).protocol) ? url : undefined; } catch { return undefined; }
+}
+// A link that opens in a new tab; plain text if the URL isn't safe.
+export const Link = ({ href, class: cls, children, title }) => {
+  const url = safeUrl(href);
+  return url ? html`<a class=${cls} href=${url} target="_blank" rel="noopener" title=${title}>${children}</a>` : html`<span class=${cls} title=${title}>${children}</span>`;
+};
+// The same, marked as leaving lxcwatch (↗).
+export const Ext = ({ class: cls = "ext", ...props }) => html`<${Link} class=${cls} ...${props} />`;
+
+// Follows a drag from pointerdown (or touchstart) until it's released: move(ev)
+// for each move, done(ev) at the end. Returns a function that ends it early.
+export function trackPointer(el, { move, done }, kind = "pointer") {
+  const [onMove, ...ends] = kind === "touch" ? ["touchmove", "touchend", "touchcancel"] : ["pointermove", "pointerup", "pointercancel"];
+  const end = ev => {
+    el.removeEventListener(onMove, move);
+    for (const name of ends) el.removeEventListener(name, end);
+    done?.(ev);
+  };
+  el.addEventListener(onMove, move, { passive: true });
+  for (const name of ends) el.addEventListener(name, end);
+  return end;
+}
+
+// A short message at the bottom of the page, in place of alert(): errors from
+// buttons, and things that couldn't be done.
+let toastKey = 0, toastTimer;
+export function toast(text) {
+  clearTimeout(toastTimer);
+  state.toast = { text: String(text), key: ++toastKey };
+  toastTimer = setTimeout(() => { state.toast = null; update(); }, 8000);
+  update();
+}
+export function closeToast() {
+  clearTimeout(toastTimer);
+  state.toast = null;
+  update();
+}
+export const Toast = () => state.toast && html`<div class="toast" role="alert" key=${state.toast.key}>
+  <span>${state.toast.text}</span><button type="button" class="xbtn" aria-label="Dismiss" title="Dismiss" onClick=${closeToast}><${Icon}><path d="M6 6l12 12M18 6L6 18"/><//></button></div>`;
 export const Icon = ({ children }) => html`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${children}</svg>`;

@@ -13,12 +13,13 @@ import re
 import secrets
 import shlex
 import time
+from dataclasses import dataclass
 
 from .cluster import SNAPSHOT_NAME_RE, Cluster
 from .config import Config
 from .db import DB
-from .guest import GX, label, run_line, tool
-from .probe import KERNEL_CHECK, STALE_PROCS, disk_state
+from .guest import APT_OPTS, GX, guest_type, label, run_line, tool
+from .probe import KERNEL_CHECK, NEWEST_KERNEL, STALE_PROCS, disk_state
 from .release import job_command as release_job_command
 from .ssh import SSH
 
@@ -28,10 +29,16 @@ LOGDIR = "/var/log/lxcwatch"
 MARK = "__LXCWATCH_EXIT__"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]")
 KINDS = ("app", "os", "rollback", "restart", "release", "snapshot")
+UPDATE_KINDS = ("app", "os", "release")  # the ones that change software (and can take a snapshot first)
 # Automatic pre-update snapshots use this prefix and get pruned; manual ones don't.
 AUTO_SNAPSHOT_PREFIX = "lxcwatch-"
 MAX_DESCRIPTION = 200
 RESTART_MODES = ("auto", "always", "never")
+SNAPSHOT_FAILED = 90  # the job script's exit code for "snapshot failed, nothing was changed"
+# Job log lines reach the database in batches: one commit per line would mean
+# thousands of commits for a big upgrade.
+FLUSH_DELAY = 0.5
+FLUSH_LINES = 200
 
 # Community-scripts' `update` runs its silent path when PHS_SILENT=1 (and
 # whenever there is no TTY), picking the default answer for every menu.
@@ -44,35 +51,22 @@ APP_CMD_TOKEN = "sh -c " + shlex.quote(
     "IFS= read -r GITHUB_TOKEN; export GITHUB_TOKEN; exec " + APP_CMD + " </dev/null"
 )
 CLEAR_FAILURES = "rm -f /root/.install-*.failed"
-OS_SCRIPT = (
-    "if command -v apt-get >/dev/null 2>&1; then "
-    "export DEBIAN_FRONTEND=noninteractive; apt-get update && "
-    "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade; "
-    "elif command -v apk >/dev/null 2>&1; then apk -U upgrade; "
-    "else echo 'no supported package manager'; exit 1; fi"
-)
-OS_CMD = "sh -c " + shlex.quote(OS_SCRIPT)
-
-
 PACKAGE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 
 
 def os_script(packages: list[str] | None = None) -> str:
     """Package update script: everything, or only `packages` (and what they need)."""
-    if not packages:
-        return OS_SCRIPT
-    names = " ".join(packages)
+    names = " ".join(packages or [])
+    apt = f"install --only-upgrade {names}" if packages else "dist-upgrade"
     return (
         "if command -v apt-get >/dev/null 2>&1; then "
-        "export DEBIAN_FRONTEND=noninteractive; apt-get update && "
-        "apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade " + names + "; "
-        "elif command -v apk >/dev/null 2>&1; then apk -U upgrade " + names + "; "
+        f"export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y {APT_OPTS} {apt}; "
+        f"elif command -v apk >/dev/null 2>&1; then apk -U upgrade{' ' + names if packages else ''}; "
         "else echo 'no supported package manager'; exit 1; fi"
     )
 
 
-def os_cmd(packages: list[str] | None = None) -> str:
-    return "sh -c " + shlex.quote(os_script(packages))
+OS_SCRIPT = os_script()
 
 
 # Updates docker compose apps inside the container: pull each project's
@@ -116,10 +110,6 @@ update_project() {
 """
 
 
-def compose_cmd(projects: list[dict], prune: bool = False) -> str:
-    return "sh -c " + shlex.quote(compose_script(projects, prune))
-
-
 def compose_script(projects: list[dict], prune: bool = False) -> str:
     """The script that updates `projects` ({name, working_dir, config_files})."""
     q = shlex.quote
@@ -156,129 +146,185 @@ def clean_line(raw: bytes) -> str:
     return parts[-1].rstrip() if parts else ""
 
 
-def node_script(job_id: str, vmid: int, kind: str, snapshot: str | None, target: str | None,
-                token: bool = False, restart: str = "never", description: str | None = None,
-                packages: list[str] | None = None, run_script: bool = True, compose: list[dict] | None = None,
-                prune: bool = False, guest: str = "lxc") -> str:
+def app_plan(info: dict) -> tuple[bool, list[dict]]:
+    """What an app update runs: (community-scripts `update`?, compose projects).
+
+    Only the parts with something to update, so an image update doesn't also
+    run `update`, and vice versa. With nothing outdated (a manual run), the
+    script runs if there is one, otherwise every compose project is refreshed.
+    """
+    projects = info.get("compose_projects") or []
+    stale = [p for p in projects if p.get("outdated")]
+    script = bool(info.get("script"))
+    own = [c for c in info.get("components", []) if c.get("source") != "compose"]
+    script_due = script and any(c["state"] == "outdated" or c.get("missing_version") for c in own)
+    if script_due or stale:
+        return script_due, stale
+    return script, [] if script else projects
+
+
+def clean_line(raw: bytes) -> str:
+    text = ANSI_RE.sub("", raw.decode(errors="replace"))
+    parts = [p for p in text.split("\r") if p.strip()]
+    return parts[-1].rstrip() if parts else ""
+
+
+@dataclass
+class JobSpec:
+    """Everything a job script needs. `snapshot` is the automatic snapshot an
+    update takes first; `target` is the snapshot to take or roll back to, or
+    "<from>:<to>" for a release upgrade."""
+    job_id: str
+    vmid: int
+    kind: str
+    snapshot: str | None = None
+    target: str | None = None
+    guest: str = "lxc"
+    token: bool = False  # pass the GitHub token to `update` (containers only)
+    restart: str = "never"  # package updates: auto | always | never
+    description: str | None = None
+    packages: list[str] | None = None  # package updates: only these
+    run_script: bool = True  # app updates: run community-scripts `update`
+    compose: list[dict] | None = None  # app updates: these compose projects
+    prune: bool = False  # app updates: remove dangling images afterwards
+
+    @property
+    def vm(self) -> bool:
+        return self.guest == "qemu"
+
+    @property
+    def cli(self) -> str:
+        return tool(self.guest)
+
+    @property
+    def what(self) -> str:
+        return "VM" if self.vm else "container"
+
+    def run(self, script: str) -> str:
+        """A line running sh `script` in the guest, with live output."""
+        return run_line(self.guest, self.vmid, self.job_id, script)
+
+
+def _if_ok(*body: str) -> list[str]:
+    return ["if [ $rc -eq 0 ]; then", *(f"  {line}" for line in body), "fi"]
+
+
+def _app_lines(s: JobSpec) -> list[str]:
     q = shlex.quote
-    vm = guest == "qemu"
-    cli, what_ct, lbl = tool(guest), "VM" if vm else "container", label(guest)
-    token = token and not vm  # VMs: `update` runs without the token (no stdin through the agent)
+    if not s.run_script:
+        lines = ["rc=0"]
+    elif s.token and not s.vm:
+        token_file = f"{LOGDIR}/{s.job_id}.token"
+        lines = ["echo '[lxcwatch] running community-scripts update (with GitHub token)'",
+                 f"pct exec {s.vmid} -- {APP_CMD_TOKEN} < {token_file}", "rc=$?", f"rm -f {token_file}"]
+    else:  # VMs: `update` runs without the token (no stdin through the agent)
+        cmd = s.run(APP_CMD) if s.vm else f"pct exec {s.vmid} -- {APP_CMD} </dev/null"
+        lines = ["echo '[lxcwatch] running community-scripts update'", cmd, "rc=$?"]
+    if s.run_script:
+        lines += _if_ok(s.run(CLEAR_FAILURES))  # a successful update supersedes earlier failure flags
+    if s.compose:
+        names = ", ".join(p["name"] for p in s.compose)
+        lines += _if_ok(f"echo {q(f'[lxcwatch] updating docker compose apps: {names}')}",
+                        s.run(compose_script(s.compose, s.prune)), "rc=$?")
+    return lines
 
-    def run(script: str) -> str:
-        return run_line(guest, vmid, job_id, script)
 
-    token_file = f"{LOGDIR}/{job_id}.token"
-    lines = [
-        "#!/bin/bash",
-        f"trap 'rm -f {token_file}' EXIT",
+def _os_lines(s: JobSpec) -> list[str]:
+    q = shlex.quote
+    n = len(s.packages or [])
+    what = f"updating {n} package{'s' if n != 1 else ''}: {' '.join(s.packages)}" if s.packages else "updating packages"
+    lines = [f"echo {q('[lxcwatch] ' + what)}", s.run(os_script(s.packages)), "rc=$?"]
+    reboot = [f"echo '[lxcwatch] restarting {s.what}'", f"{s.cli} reboot {s.vmid}; rc=$?"]
+    if s.restart == "always":
+        lines += _if_ok(*reboot)
+    elif s.restart == "auto":
+        check = f'test -f /var/run/reboot-required && echo "(reboot-required)"; {STALE_PROCS}'
+        if s.vm:
+            check += f"; {KERNEL_CHECK}"
+        probe = f"qga {s.vmid} 60 {q(check)}" if s.vm else f"pct exec {s.vmid} -- sh -c {q(check)} </dev/null"
+        lines += _if_ok(
+            f"stale=$({probe})",
+            'if [ -n "$(echo $stale)" ]; then',
+            '  echo "[lxcwatch] still running replaced code: $stale"',
+            *(f"  {r}" for r in reboot),
+            "else",
+            "  echo '[lxcwatch] no restart needed'",
+            "fi",
+        )
+    return lines
+
+
+def _release_lines(s: JobSpec) -> list[str]:
+    from_codename, to_codename = s.target.split(":")
+    return [
+        f"echo '[lxcwatch] Debian release upgrade {from_codename} -> {to_codename}'",
+        f"{release_job_command(s.vmid, from_codename, to_codename)} </dev/null",
+        "rc=$?",
+        "if [ $rc -eq 0 ]; then",
+        "  echo '[lxcwatch] restarting container on the new release'",
+        f"  pct reboot {s.vmid}; rc=$?",
+        "  [ $rc -eq 0 ] || echo '[lxcwatch] the upgrade succeeded but the restart failed; restart the container yourself'",
+        "elif [ $rc -ne 3 ]; then  # 3: wrong starting release, nothing was changed",
+        "  echo '[lxcwatch] the upgrade failed part-way; the container may be half-upgraded. Roll back to the snapshot if you took one.'",
+        "fi",
     ]
-    if vm:
+
+
+def _restart_lines(s: JobSpec) -> list[str]:
+    return [f"echo '[lxcwatch] restarting {s.what}'", f"{s.cli} reboot {s.vmid}", "rc=$?"]
+
+
+def _snapshot_lines(s: JobSpec) -> list[str]:
+    q = shlex.quote
+    return [f"echo '[lxcwatch] creating snapshot {s.target}'",
+            f"{s.cli} snapshot {s.vmid} {s.target} --description {q(s.description or 'manual snapshot (lxcwatch)')}",
+            "rc=$?"]
+
+
+def _rollback_lines(s: JobSpec) -> list[str]:
+    cli, vmid = s.cli, s.vmid
+    return [
+        f"was_running=$({cli} status {vmid} | grep -q running && echo 1)",
+        f"echo '[lxcwatch] rolling back to {s.target}'",
+        f"{cli} rollback {vmid} {s.target}",
+        "rc=$?",
+        # VM snapshots without RAM leave the VM stopped after a rollback.
+        f"if [ $rc -eq 0 ] && [ \"$was_running\" = 1 ] && ! {cli} status {vmid} | grep -q running; then",
+        f"  echo '[lxcwatch] starting {s.what}'",
+        f"  {cli} start {vmid}; rc=$?",
+        "fi",
+    ]
+
+
+BUILDERS = {"app": _app_lines, "os": _os_lines, "release": _release_lines, "restart": _restart_lines,
+            "snapshot": _snapshot_lines, "rollback": _rollback_lines}
+
+
+def build_script(s: JobSpec) -> str:
+    """The bash script a job runs on the node."""
+    q = shlex.quote
+    lines = ["#!/bin/bash", f"trap 'rm -f {LOGDIR}/{s.job_id}.token' EXIT"]
+    if s.vm:
         lines.append(GX)
-    lines.append(f"echo \"[lxcwatch] {kind} job {job_id} for {lbl} {vmid} started $(date -Is)\"")
-    if snapshot:
+    lines.append(f"echo \"[lxcwatch] {s.kind} job {s.job_id} for {label(s.guest)} {s.vmid} started $(date -Is)\"")
+    if s.snapshot:
         lines += [
-            f"echo '[lxcwatch] creating snapshot {snapshot}'",
-            f"if ! {cli} snapshot {vmid} {snapshot} --description {q(f'lxcwatch: before {kind} update')}; then",
+            f"echo '[lxcwatch] creating snapshot {s.snapshot}'",
+            f"if ! {s.cli} snapshot {s.vmid} {s.snapshot} --description {q(f'lxcwatch: before {s.kind} update')}; then",
             "  echo '[lxcwatch] snapshot failed, nothing was changed'",
-            f"  echo '{MARK} 90'",
+            f"  echo '{MARK} {SNAPSHOT_FAILED}'",
             "  exit 0",
             "fi",
         ]
-    if kind == "app" and not run_script:
-        lines += ["rc=0"]
-    elif kind == "app" and token:
-        lines += [
-            "echo '[lxcwatch] running community-scripts update (with GitHub token)'",
-            f"pct exec {vmid} -- {APP_CMD_TOKEN} < {token_file}",
-            "rc=$?",
-            f"rm -f {token_file}",
-        ]
-    elif kind == "app" and vm:
-        lines += ["echo '[lxcwatch] running community-scripts update'", run(APP_CMD), "rc=$?"]
-    elif kind == "app":
-        lines += [f"echo '[lxcwatch] running community-scripts update'", f"pct exec {vmid} -- {APP_CMD} </dev/null", "rc=$?"]
-    if kind == "app":
-        if run_script:
-            # A successful update supersedes failure flags from earlier runs.
-            lines += [
-                "if [ $rc -eq 0 ]; then",
-                f"  {run(CLEAR_FAILURES)}",
-                "fi",
-            ]
-        if compose:
-            names = ", ".join(p["name"] for p in compose)
-            lines += [
-                "if [ $rc -eq 0 ]; then",
-                f"  echo {q(f'[lxcwatch] updating docker compose apps: {names}')}",
-                f"  {run(compose_script(compose, prune))}",
-                "  rc=$?",
-                "fi",
-            ]
-    elif kind == "os":
-        what = f"updating {len(packages)} package{'s' if len(packages) != 1 else ''}: {' '.join(packages)}" if packages else "updating packages"
-        lines += [f"echo {q('[lxcwatch] ' + what)}", run(os_script(packages)), "rc=$?"]
-        if restart == "always":
-            lines += [
-                "if [ $rc -eq 0 ]; then",
-                f"  echo '[lxcwatch] restarting {what_ct}'",
-                f"  {cli} reboot {vmid}; rc=$?",
-                "fi",
-            ]
-        elif restart == "auto":
-            check = f'test -f /var/run/reboot-required && echo "(reboot-required)"; {STALE_PROCS}'
-            if vm:
-                check += f"; {KERNEL_CHECK}"
-            probe = f"qga {vmid} 60 {q(check)}" if vm else f"pct exec {vmid} -- sh -c {q(check)} </dev/null"
-            lines += [
-                "if [ $rc -eq 0 ]; then",
-                f"  stale=$({probe})",
-                '  if [ -n "$(echo $stale)" ]; then',
-                '    echo "[lxcwatch] still running replaced code: $stale"',
-                f"    echo '[lxcwatch] restarting {what_ct}'",
-                f"    {cli} reboot {vmid}; rc=$?",
-                "  else",
-                "    echo '[lxcwatch] no restart needed'",
-                "  fi",
-                "fi",
-            ]
-    elif kind == "release":
-        from_codename, to_codename = target.split(":")
-        lines += [
-            f"echo '[lxcwatch] Debian release upgrade {from_codename} -> {to_codename}'",
-            f"{release_job_command(vmid, from_codename, to_codename)} </dev/null",
-            "rc=$?",
-            "if [ $rc -eq 0 ]; then",
-            "  echo '[lxcwatch] restarting container on the new release'",
-            f"  pct reboot {vmid}; rc=$?",
-            "  [ $rc -eq 0 ] || echo '[lxcwatch] the upgrade succeeded but the restart failed; restart the container yourself'",
-            "elif [ $rc -ne 3 ]; then  # 3: wrong starting release, nothing was changed",
-            f"  echo '[lxcwatch] the upgrade failed part-way; the container may be half-upgraded. Roll back to the snapshot if you took one.'",
-            "fi",
-        ]
-    elif kind == "restart":
-        lines += [f"echo '[lxcwatch] restarting {what_ct}'", f"{cli} reboot {vmid}", "rc=$?"]
-    elif kind == "snapshot":
-        lines += [
-            f"echo '[lxcwatch] creating snapshot {target}'",
-            f"{cli} snapshot {vmid} {target} --description {q(description or 'manual snapshot (lxcwatch)')}",
-            "rc=$?",
-        ]
-    elif kind == "rollback":
-        lines += [
-            f"was_running=$({cli} status {vmid} | grep -q running && echo 1)",
-            f"echo '[lxcwatch] rolling back to {target}'",
-            f"{cli} rollback {vmid} {target}",
-            "rc=$?",
-            # VM snapshots without RAM leave the VM stopped after a rollback.
-            f"if [ $rc -eq 0 ] && [ \"$was_running\" = 1 ] && ! {cli} status {vmid} | grep -q running; then",
-            f"  echo '[lxcwatch] starting {what_ct}'",
-            f"  {cli} start {vmid}; rc=$?",
-            "fi",
-        ]
-    lines.append(f"echo \"[lxcwatch] finished $(date -Is) with exit code $rc\"")
+    lines += BUILDERS[s.kind](s)
+    lines.append("echo \"[lxcwatch] finished $(date -Is) with exit code $rc\"")
     lines.append(f"echo \"{MARK} $rc\"")
     return "\n".join(lines) + "\n"
+
+
+def node_script(job_id: str, vmid: int, kind: str, snapshot: str | None = None, target: str | None = None, **opts) -> str:
+    """build_script() with the JobSpec fields as arguments."""
+    return build_script(JobSpec(job_id, vmid, kind, snapshot=snapshot, target=target, **opts))
 
 
 def node_update_script(job_id: str, node: str) -> str:
@@ -290,9 +336,9 @@ def node_update_script(job_id: str, node: str) -> str:
         f"echo \"[lxcwatch] node job {job_id} for {node} started $(date -Is)\"",
         "echo '[lxcwatch] updating packages on the Proxmox node'",
         "export DEBIAN_FRONTEND=noninteractive",
-        "apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade",
+        f"apt-get update && apt-get -y {APT_OPTS} dist-upgrade",
         "rc=$?",
-        "kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V | tail -n 1)",
+        NEWEST_KERNEL,
         'if [ $rc -eq 0 ] && [ -n "$kn" ] && [ "$kn" != "$kr" ]; then',
         '  echo "[lxcwatch] kernel $kn is installed; the node keeps running $kr until you reboot it"',
         "fi",
@@ -302,37 +348,49 @@ def node_update_script(job_id: str, node: str) -> str:
 
 
 class JobError(Exception):
-    pass
+    """A job can't start (or failed to): the message says why."""
+
+
+class JobNotFound(JobError):
+    """No such guest or node."""
+
+
+def _job_id(name: str | int) -> str:
+    return f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-{secrets.token_hex(2)}"
 
 
 class Jobs:
     def __init__(self, cfg: Config, ssh: SSH, db: DB, cluster: Cluster):
         self.cfg, self.ssh, self.db, self.cluster = cfg, ssh, db, cluster
         self.sem = asyncio.Semaphore(max(1, cfg.job_concurrency))
-        self.active: dict[int | str, str] = {}  # vmid, or "node:<name>" for a node's own update
+        # vmid, or "node:<name>" for a node's own update -> job id. Shared with
+        # Cluster, which skips scanning guests that have a job running.
+        self.active: dict[int | str, str] = cluster.active
         self.subs: dict[str, set[asyncio.Queue]] = {}
         self.tasks: set[asyncio.Task] = set()
+        # Set once a job has finished and its follow-up rescan is done.
         self.done: dict[str, asyncio.Event] = {}
-        cluster.is_busy = self.busy
+        self._pending: dict[str, list[str]] = {}  # log lines not in the database yet
+        self._flush_handle: asyncio.TimerHandle | None = None
 
-    def busy(self, vmid: int | str) -> bool:
-        return vmid in self.active
+    def busy(self, key: int | str) -> bool:
+        return key in self.active
 
-    def _spawn(self, coro) -> None:
+    def spawn(self, coro) -> None:
+        """Run `coro` in the background, keeping a reference so it isn't collected."""
         task = asyncio.create_task(coro)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    def start(self, vmid: int, kind: str, snapshot: bool, target: str | None = None, restart: str = "never",
-              description: str | None = None, packages: list[str] | None = None, auto: bool = False) -> str:
+    def _check(self, row: dict, kind: str, target: str | None, restart: str, description: str | None,
+               packages: list[str] | None) -> None:
+        """Raise JobError if this job can't run on this guest now."""
+        vmid = row["vmid"]
+        who = f"{label(guest_type(row))} {vmid}"
         if kind not in KINDS:
             raise JobError(f"unknown job kind {kind!r}")
         if restart not in RESTART_MODES:
             raise JobError(f"restart must be one of {', '.join(RESTART_MODES)}")
-        row = self.db.container(vmid)
-        if not row:
-            raise JobError(f"CT {vmid} not found")
-        who = f"{label(row.get('type') or 'lxc')} {vmid}"
         if self.busy(vmid):
             raise JobError(f"{who} already has a job running")
         if self.busy(f"node:{row['node']}"):
@@ -340,21 +398,14 @@ class Jobs:
         if kind in ("app", "os", "restart", "release") and row["status"] != "running":
             raise JobError(f"{who} is {row['status']}, start it first")
         # Updates need room to unpack. Restarts, snapshots and rollbacks don't, and help recover.
-        disk = disk_state(row["info"] or {}, self.cfg.disk_min_free_mb) if kind in ("app", "os", "release") else None
+        disk = disk_state(row["info"] or {}, self.cfg.disk_min_free_mb) if kind in UPDATE_KINDS else None
         if disk and disk["level"] == "low":
             raise JobError(f"{who} has only {disk['free_kb'] // 1024} MB free on {disk['mount']}, below the "
                            f"{self.cfg.disk_min_free_mb} MB an update needs; free some space and rescan")
-        run_script, compose = app_plan(row["info"] or {}) if kind == "app" else (False, [])
-        if kind == "app" and not (run_script or compose):
-            raise JobError(f"{who} has no community-scripts update command or docker compose apps")
-        guest = row.get("type") or "lxc"
-        if kind == "release" and guest == "qemu":
+        if kind == "release" and guest_type(row) == "qemu":
             raise JobError("Debian release upgrades are only available for containers")
-        if kind == "release":
-            rel = (row["info"] or {}).get("release")
-            if not rel:
-                raise JobError(f"{who} has no release upgrade available")
-            target = f"{rel['from']}:{rel['to']}"
+        if kind == "release" and not (row["info"] or {}).get("release"):
+            raise JobError(f"{who} has no release upgrade available")
         if kind == "snapshot":
             if not (target and SNAPSHOT_NAME_RE.match(target)):
                 raise JobError("snapshot names start with a letter and use only letters, digits, - and _ (max 40)")
@@ -366,19 +417,34 @@ class Jobs:
             raise JobError("rollback needs a valid snapshot name")
         if packages is not None and (kind != "os" or not packages or not all(PACKAGE_NAME_RE.match(p) for p in packages)):
             raise JobError("a package list needs a package update and valid package names")
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        job_id = f"{stamp}-{vmid}-{secrets.token_hex(2)}"
-        snap = f"{AUTO_SNAPSHOT_PREFIX}{stamp}" if snapshot and kind in ("app", "os", "release") else None
+
+    def start(self, vmid: int, kind: str, snapshot: bool, target: str | None = None, restart: str = "never",
+              description: str | None = None, packages: list[str] | None = None, auto: bool = False) -> str:
+        row = self.db.container(vmid)
+        if not row:
+            raise JobNotFound(f"guest {vmid} not found")
+        self._check(row, kind, target, restart, description, packages)
+        info = row["info"] or {}
+        run_script, compose = app_plan(info) if kind == "app" else (False, [])
+        if kind == "app" and not (run_script or compose):
+            raise JobError(f"{label(guest_type(row))} {vmid} has no community-scripts update command or docker compose apps")
+        if kind == "release":
+            target = f"{info['release']['from']}:{info['release']['to']}"
+        job_id = _job_id(vmid)
+        snap = f"{AUTO_SNAPSHOT_PREFIX}{job_id[:15]}" if snapshot and kind in UPDATE_KINDS else None
+        guest = guest_type(row)
+        spec = JobSpec(job_id, vmid, kind, snapshot=snap, target=target, guest=guest,
+                       token=kind == "app" and run_script and guest == "lxc" and bool(self.cfg.github_token),
+                       restart=restart if kind == "os" else "never", description=description, packages=packages,
+                       run_script=run_script, compose=compose, prune=self.cfg.docker_prune)
         self.db.create_job(job_id, vmid, row["node"], kind, snap or target, auto=auto)
-        self.active[vmid] = job_id
-        self._spawn(self._run(job_id, vmid, row["node"], kind, snap, target, restart if kind == "os" else "never", description, packages,
-                              run_script, compose, guest))
+        self._launch(vmid, row["node"], job_id, build_script(spec), token=spec.token, snap=snap)
         return job_id
 
     def start_node(self, node: str) -> str:
         """Update the packages of a Proxmox node itself. Never automatic."""
         if node not in self.cluster.nodes:
-            raise JobError(f"node {node} not found")
+            raise JobNotFound(f"node {node} not found")
         if not next((n["online"] for n in self.cluster.node_info if n["name"] == node), False):
             raise JobError(f"node {node} is offline")
         key = f"node:{node}"
@@ -388,12 +454,15 @@ class Jobs:
         guests = {c["vmid"]: c["node"] for c in self.db.containers()}
         if any(guests.get(v) == node for v in self.active if isinstance(v, int)):
             raise JobError(f"a guest on {node} has a job running; try again when it's done")
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        job_id = f"{stamp}-{node}-{secrets.token_hex(2)}"
+        job_id = _job_id(node)
         self.db.create_job(job_id, 0, node, "node", None)
-        self.active[key] = job_id
-        self._spawn(self._run(job_id, key, node, "node", None, None, "never"))
+        self._launch(key, node, job_id, node_update_script(job_id, node))
         return job_id
+
+    def _launch(self, key: int | str, node: str, job_id: str, script: str, token: bool = False, snap: str | None = None) -> None:
+        self.active[key] = job_id
+        self.done[job_id] = asyncio.Event()
+        self.spawn(self._run(job_id, key, node, script, token, snap))
 
     def resume(self) -> None:
         for job in self.db.unfinished_jobs():
@@ -401,13 +470,13 @@ class Jobs:
                 self.db.update_job(job["id"], status="failed", finished_at=time.time())
                 self.db.append_log(job["id"], "[lxcwatch] lxcwatch restarted before this job started\n")
                 continue
-            if job["kind"] == "node":
-                job["vmid"] = f"node:{job['node']}"
-            self.active[job["vmid"]] = job["id"]
+            key = f"node:{job['node']}" if job["kind"] == "node" else job["vmid"]
+            self.active[key] = job["id"]
+            self.done[job["id"]] = asyncio.Event()
             seen = len(job["log"].splitlines())
-            self._spawn(self._resume(job, seen))
+            self.spawn(self._resume(job, key, seen))
 
-    async def _resume(self, job: dict, seen: int) -> None:
+    async def _resume(self, job: dict, key: int | str, seen: int) -> None:
         try:
             addr = await self.cluster.resolve(job["node"])
             r = await self.ssh.run(addr, f"test -f {LOGDIR}/{job['id']}.log", timeout=30)
@@ -416,21 +485,17 @@ class Jobs:
             # Fails fast if the job died while we were away; else we follow it.
             await self._exit_code_if_dead(addr, job["id"])
             rc = await self._follow(job["id"], addr, seen)
-            await self._finish(job["id"], job["vmid"], job["node"], job["kind"], job["snapshot"] if job["kind"] != "rollback" else None, rc)
+            # The snapshot column holds the update's automatic snapshot, or a target (release "<from>:<to>").
+            snap = job["snapshot"] if job["kind"] in UPDATE_KINDS and (job["snapshot"] or "").startswith(AUTO_SNAPSHOT_PREFIX) else None
+            await self._finish(job["id"], key, job["node"], snap, rc)
         except Exception as e:
-            self._fail(job["id"], job["vmid"], e)
+            self._fail(job["id"], key, e)
 
-    async def _run(self, job_id: str, vmid: int, node: str, kind: str, snap: str | None, target: str | None, restart: str,
-                   description: str | None = None, packages: list[str] | None = None,
-                   run_script: bool = False, compose: list[dict] | None = None, guest: str = "lxc") -> None:
+    async def _run(self, job_id: str, key: int | str, node: str, script: str, token: bool, snap: str | None) -> None:
         try:
             async with self.sem:
                 self.db.update_job(job_id, status="running")
                 addr = await self.cluster.resolve(node)
-                token = kind == "app" and run_script and guest == "lxc" and bool(self.cfg.github_token)
-                script = node_update_script(job_id, node) if kind == "node" else node_script(
-                    job_id, vmid, kind, snap, target, token=token, restart=restart, description=description,
-                    packages=packages, run_script=run_script, compose=compose, prune=self.cfg.docker_prune, guest=guest)
                 base = f"{LOGDIR}/{job_id}"
                 prep = f"mkdir -p {LOGDIR} && chmod 700 {LOGDIR}"
                 if token:
@@ -450,9 +515,9 @@ class Jobs:
                     await self.ssh.run(addr, f"rm -f {base}.token", timeout=30)
                     raise JobError(f"could not start job on {node}: {r.err.strip() or r.rc}")
                 rc = await self._follow(job_id, addr, 0)
-            await self._finish(job_id, vmid, node, kind, snap, rc)
+            await self._finish(job_id, key, node, snap, rc)
         except Exception as e:
-            self._fail(job_id, vmid, e)
+            self._fail(job_id, key, e)
 
     async def _follow(self, job_id: str, addr: str, seen: int) -> int:
         """Tail the node-side log until the exit marker shows up."""
@@ -504,56 +569,86 @@ class Jobs:
             return int(last.out.split()[-1])
         raise JobError("job process exited without reporting a result")
 
+    # the log: subscribers get each line at once, the database in batches
+
     def _emit(self, job_id: str, line: str) -> None:
-        self.db.append_log(job_id, line + "\n")
+        buf = self._pending.setdefault(job_id, [])
+        buf.append(line + "\n")
         for q in self.subs.get(job_id, ()):
             q.put_nowait(line)
+        if len(buf) >= FLUSH_LINES:
+            self.flush(job_id)
+        elif self._flush_handle is None:
+            try:
+                self._flush_handle = asyncio.get_running_loop().call_later(FLUSH_DELAY, self._flush_all)
+            except RuntimeError:  # no event loop (tests): write now
+                self.flush(job_id)
+
+    def _flush_all(self) -> None:
+        self._flush_handle = None
+        for job_id in list(self._pending):
+            self.flush(job_id)
+
+    def flush(self, job_id: str) -> None:
+        """Write a job's buffered log lines to the database now."""
+        text = "".join(self._pending.pop(job_id, ()))
+        if text:
+            self.db.append_log(job_id, text)
 
     async def wait(self, job_id: str) -> dict:
-        """Wait for a job to finish; returns its final row."""
-        event = self.done.setdefault(job_id, asyncio.Event())
-        job = self.db.job(job_id)
-        if job and job["status"] in ("queued", "running"):
+        """Wait for a job to finish, follow-up rescan included; returns its final row."""
+        event = self.done.get(job_id)
+        if event:
             await event.wait()
-        self.done.pop(job_id, None)
         return self.db.job(job_id)
 
-    def _close(self, job_id: str, vmid: int) -> None:
-        self.active.pop(vmid, None)
+    async def wait_until_free(self, key: int | str) -> None:
+        """Wait until no job runs on this guest (vmid) or node ("node:<name>")."""
+        while job_id := self.active.get(key):
+            if job_id in self.done:
+                await self.wait(job_id)
+            else:  # between finishing and leaving `active`
+                await asyncio.sleep(1)
+
+    def _close(self, job_id: str, key: int | str) -> None:
+        self.flush(job_id)
+        self.active.pop(key, None)
         for q in self.subs.get(job_id, ()):
             q.put_nowait(None)
 
-    def _fail(self, job_id: str, vmid: int, error: Exception) -> None:
+    def _fail(self, job_id: str, key: int | str, error: Exception) -> None:
         log.warning("job %s failed: %s", job_id, error)
         self._emit(job_id, f"[lxcwatch] error: {error}")
+        self.flush(job_id)
         self.db.update_job(job_id, status="failed", finished_at=time.time())
-        self._close(job_id, vmid)
+        self._close(job_id, key)
         self._settled(job_id)
 
-    async def _finish(self, job_id: str, vmid: int, node: str, kind: str, snap: str | None, rc: int) -> None:
+    async def _finish(self, job_id: str, key: int | str, node: str, snap: str | None, rc: int) -> None:
         status = "success" if rc == 0 else "failed"
-        addr = self.cluster.addr(node)
         try:
+            addr = await self.cluster.resolve(node)
             await self.ssh.run(addr, f"rm -f {LOGDIR}/{job_id}.sh {LOGDIR}/{job_id}.log {LOGDIR}/{job_id}.token", timeout=30)
-        except Exception:
-            pass
+        except Exception as e:
+            log.info("cleaning up job %s on %s: %s", job_id, node, e)
         if status == "success" and snap and self.cfg.keep_snapshots > 0:
-            await self._prune(job_id, vmid)
-        if status == "failed" and snap and rc != 90:
+            await self._prune(job_id, key)
+        if status == "failed" and snap and rc != SNAPSHOT_FAILED:
             self._emit(job_id, f"[lxcwatch] update failed; snapshot {snap} is available to roll back to")
+        self.flush(job_id)
         self.db.update_job(job_id, status=status, rc=rc, finished_at=time.time())
-        self._close(job_id, vmid)
+        self._close(job_id, key)
         try:
-            if kind == "node":
+            if isinstance(key, str):  # node:<name>
                 await self.cluster.scan_node(node)
             else:
-                await self.cluster.scan_one(vmid, after_job=True)
+                await self.cluster.scan_one(key, after_job=True)
         finally:
             self._settled(job_id)
 
     def _settled(self, job_id: str) -> None:
         """Job finished and its follow-up rescan is done; wake wait()ers."""
-        event = self.done.get(job_id)
+        event = self.done.pop(job_id, None)
         if event:
             event.set()
 

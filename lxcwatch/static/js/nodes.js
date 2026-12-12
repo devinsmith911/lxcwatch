@@ -4,7 +4,7 @@
 import { duration, html, pveLabel, jobBadge, plural, post, state, update } from "./core.js";
 import { attempt, nodeOf, openJob, openNode, refresh, updateNode } from "./actions.js";
 import { DIALOGS, Modal } from "./dialogs.js";
-import { searchTerms, setSearch } from "./table.js";
+import { searchTerms, setSearch } from "./filters.js";
 import { DiskNote, Facts, Packages, diskFact, fmtStarted } from "./details.js";
 
 const when = t => new Date(t * 1000).toLocaleString();
@@ -25,7 +25,7 @@ export function NodeList() {
   const ts = searchTerms();
   const all = state.data?.nodes || [];
   const ns = all.filter(n => { const h = [n.name, n.pve, n.kernel, n.os].filter(Boolean).join(" ").toLowerCase(); return ts.every(t => h.includes(t)); });
-  if (all.length && !ns.length) return html`<div class="nodegrid" id="nodelist"><div class="nodecard emptysearch" style="cursor:default">
+  if (all.length && !ns.length) return html`<div class="nodegrid" id="nodelist"><div class="nodecard emptysearch">
     <span>No nodes match <b>“${state.q.trim()}”</b>.</span><span class="actions"><button type="button" onClick=${() => setSearch("")}>Clear search</button></span></div></div>`;
   return html`<div class="nodegrid" id="nodelist">${ns.map(n => html`<${NodeCard} key=${n.name} n=${n} />`)}</div>`;
 }
@@ -98,14 +98,14 @@ export function NodeDetails({ dr }) {
 // Confirming a node update.
 function NodeUpdate({ n }) {
   return html`<${Modal} id="nodedlg" onOk=${close => close(true)}>
-    <h3 style="margin-top:0">Update packages on Proxmox node ${n.name}?</h3>
+    <h3>Update packages on Proxmox node ${n.name}?</h3>
     <p>${n.pkg_count ? `${plural(n.pkg_count, "package")}${n.pkg_security ? ` (${n.pkg_security} security)` : ""} to update.` : "No pending packages were found at the last scan, but the package lists are refreshed first."}</p>
     <ul class="small muted">
       <li>Runs <code>apt-get update</code> and <code>apt-get dist-upgrade</code> on the node.</li>
       <li>Guests keep running. Nothing is rebooted, even when a new kernel is installed.</li>
       <li>lxcwatch holds off starting jobs for this node's guests until it's done.</li>
     </ul>
-    <div class="actions" style="justify-content:flex-end">
+    <div class="actions end">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="nodego">Update ${n.name}</button>
     </div>

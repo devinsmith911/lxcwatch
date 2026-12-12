@@ -2,8 +2,9 @@
 
 Sessions are stateless signed cookies: "<user>.<expiry>.<hmac>". The HMAC key
 mixes a random secret kept in the data dir with the configured password, so
-changing the password signs everyone out. Basic auth keeps working for API
-clients and scripts.
+changing the password signs everyone out, and so does replacing the secret
+("Sign out everywhere"). Basic auth keeps working for API clients and
+scripts, with the same lockout as the sign-in page.
 
 With Cloudflare Access configured, a request is also signed in by a valid
 Access JWT whose email is on the allowlist. It's checked on every request, so
@@ -18,7 +19,7 @@ import logging
 import os
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import deque
 
 import httpx
 import jwt
@@ -40,18 +41,34 @@ ACCESS_LEEWAY = 60
 class Auth:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        path = os.path.join(cfg.data_dir, "session.key")
-        if not os.path.exists(path):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(secrets.token_bytes(32))
-        with open(path, "rb") as f:
-            secret = f.read()
-        self.key = hashlib.sha256(secret + cfg.password.encode()).digest()
-        self.failures: dict[str, deque[float]] = defaultdict(deque)
+        self.key_path = os.path.join(cfg.data_dir, "session.key")
+        if not os.path.exists(self.key_path):
+            self._write_secret(exclusive=True)
+        self._load_key()
+        self.failures: dict[str, deque[float]] = {}
         self.access_keys: dict[str, object] = {}
         self.access_keys_checked = 0.0
         self.access_keys_lock = asyncio.Lock()
+
+    def _write_secret(self, exclusive: bool = False) -> None:
+        tmp = self.key_path if exclusive else self.key_path + ".new"
+        if not exclusive and os.path.exists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(secrets.token_bytes(32))
+        if not exclusive:
+            os.replace(tmp, self.key_path)
+
+    def _load_key(self) -> None:
+        with open(self.key_path, "rb") as f:
+            secret = f.read()
+        self.key = hashlib.sha256(secret + self.cfg.password.encode()).digest()
+
+    def revoke_all(self) -> None:
+        """Sign out every browser: a new secret makes every session cookie invalid."""
+        self._write_secret()
+        self._load_key()
 
     def check_credentials(self, user: str, password: str) -> bool:
         ok_user = secrets.compare_digest(user.encode(), self.cfg.username.encode())
@@ -66,6 +83,19 @@ class Auth:
         except (ValueError, UnicodeDecodeError):
             return False
         return self.check_credentials(user, password)
+
+    def check_basic_limited(self, header: str, client: str) -> bool | None:
+        """check_basic() under the login lockout: None while `client` is locked
+        out, else whether the header signs in (a wrong one counts as a failure)."""
+        if not header.startswith("Basic "):
+            return False
+        if self.locked_out(client):
+            return None
+        if self.check_basic(header):
+            return True
+        self.record_failure(client)
+        log.warning("failed basic auth from %s", client)
+        return False
 
     def _sign(self, payload: str) -> str:
         return hmac.new(self.key, payload.encode(), hashlib.sha256).hexdigest()
@@ -132,13 +162,18 @@ class Auth:
     # brute-force guard
 
     def locked_out(self, client: str) -> bool:
-        attempts = self.failures[client]
+        attempts = self.failures.get(client)
+        if attempts is None:
+            return False
         while attempts and attempts[0] < time.time() - LOCKOUT_SECONDS:
             attempts.popleft()
+        if not attempts:
+            del self.failures[client]
+            return False
         return len(attempts) >= MAX_FAILURES
 
     def record_failure(self, client: str) -> None:
-        self.failures[client].append(time.time())
+        self.failures.setdefault(client, deque()).append(time.time())
 
     def reset(self, client: str) -> None:
         self.failures.pop(client, None)

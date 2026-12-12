@@ -1,6 +1,7 @@
 [project]
 name = "lxcwatch"
-version = "2.6.2"
+# Stamped by packaging/build-deb.sh and the release workflow from the git tag.
+version = "0.0.0.dev0"
 description = "Track and update community-scripts LXCs across a Proxmox cluster"
 requires-python = ">=3.11"
 license = {text = "MIT"}

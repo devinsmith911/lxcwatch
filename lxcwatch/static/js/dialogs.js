@@ -1,6 +1,6 @@
 // Modal dialogs. openDialog() in actions.js opens one and resolves with its result.
-import { AUTO_POLICIES, Ext, appPending, api, diskLow, fmtKB, fmtWhen, html, osPending, plural, post, state, store, stored, useEffect, useLayoutEffect, useRef, useState } from "./core.js";
-import { attempt, dialogClosed, openDialog, openJob, refresh } from "./actions.js";
+import { AUTO_POLICIES, Ext, appPending, api, diskLow, fmtKB, fmtWhen, html, osPending, plural, post, state, store, stored, toast, trackPointer, useEffect, useLayoutEffect, useRef, useState } from "./core.js";
+import { dialogClosed, openDialog, openJob, refresh } from "./actions.js";
 
 // A native <dialog>. The form's button value says what happened: "cancel" closes
 // it, anything else calls onOk(close), which closes it with a result when done.
@@ -18,7 +18,18 @@ export function Modal({ id, onOk, onOpen, children }) {
 
 const RestartOptions = ({ value }) => [["auto", "Only if needed"], ["always", "Always"], ["never", "Never"]].map(([v, label]) =>
   html`<option key=${v} value=${v} selected=${v === value}>${label}</option>`);
-const END = "flex-direction:row-reverse;justify-content:flex-start";
+
+// ---- A question with a yes/no answer; ask() in actions.js opens it ----
+function Ask({ text, ok, danger, title }) {
+  return html`<${Modal} id="ask" onOk=${close => close(true)}>
+    ${title && html`<h3>${title}</h3>`}
+    <p class="asktext">${text}</p>
+    <div class="actions rev">
+      <button value="ok" class=${danger ? "primary danger" : "primary"} id="askok">${ok}</button>
+      <button value="cancel">Cancel</button>
+    </div>
+  <//>`;
+}
 
 // ---- Confirm an update ----
 function Confirm({ kind, cs }) {
@@ -26,13 +37,13 @@ function Confirm({ kind, cs }) {
   const [restart, setRestart] = useState(stored("restart", "auto"));
   const n = cs.length;
   return html`<${Modal} id="confirm" onOk=${close => close({ snapshot, restart })}>
-    <h3 id="ctitle" style="margin-top:0">${kind === "app" ? `Run the app update on ${n} container${n > 1 ? "s" : ""}?` : `Update packages on ${n} container${n > 1 ? "s" : ""}?`}</h3>
+    <h3 id="ctitle">${kind === "app" ? `Run the app update on ${n} container${n > 1 ? "s" : ""}?` : `Update packages on ${n} container${n > 1 ? "s" : ""}?`}</h3>
     <div id="cbody"><div class="list">${cs.map(c => html`<div key=${c.vmid}><span>${c.vmid} · ${c.name}</span><span class="muted small">${kind === "app" ? html`<${AppChanges} c=${c} />` : plural(c.pkg_count, "package")}</span></div>`)}</div></div>
     <p><label class="check" id="csnapwrap"><input type="checkbox" id="csnap" checked=${snapshot} onChange=${e => setSnapshot(e.target.checked)} /> Take a snapshot first</label></p>
     <p id="crestartwrap" hidden=${kind !== "os"}><label class="check">Restart afterwards${" "}
       <select id="crestart" onChange=${e => setRestart(e.target.value)}><${RestartOptions} value=${restart} /></select></label>${" "}
-      <span class="muted small" style="display:block;margin-top:4px">"Only if needed" restarts the container when services are still running replaced libraries or binaries.</span></p>
-    <div class="actions" style="justify-content:flex-end">
+      <span class="muted small block mt-s">"Only if needed" restarts the container when services are still running replaced libraries or binaries.</span></p>
+    <div class="actions end">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="cok">Update</button>
     </div>
@@ -116,20 +127,16 @@ function Grip({ c, rows, order, setOrder, list }) {
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    const move = ev => { lastY = ev.clientY; place(); };
-    const done = () => {
-      cancelAnimationFrame(raf);
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", done);
-      grip.removeEventListener("pointercancel", done);
-      box.classList.remove("dragging");
-      els[me].classList.remove("lifted");
-      els.forEach(r => { r.style.transform = ""; });
-      if (to !== me) moveTo(to);
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", done);
-    grip.addEventListener("pointercancel", done);
+    trackPointer(grip, {
+      move: ev => { lastY = ev.clientY; place(); },
+      done: () => {
+        cancelAnimationFrame(raf);
+        box.classList.remove("dragging");
+        els[me].classList.remove("lifted");
+        els.forEach(r => { r.style.transform = ""; });
+        if (to !== me) moveTo(to);
+      },
+    });
   };
   const key = e => {
     const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : null;
@@ -166,7 +173,7 @@ function UpdateAll() {
   const custom = order.join() !== byId.join();
   const start = close => close(picked.length ? { picked, snapshot, restart, order } : null);
   return html`<${Modal} id="alldlg" onOk=${start}>
-    <h3 style="margin-top:0">Update all</h3>
+    <h3>Update all</h3>
     <div class="actions">
       <label class="toggle"><input type="checkbox" id="allapp" checked=${app} onChange=${choose("app")} /> Apps <span class="muted small" id="allappn">(${cs.filter(appPending).length})</span></label>
       <label class="toggle"><input type="checkbox" id="allos" checked=${os} onChange=${choose("os")} /> Packages <span class="muted small" id="allosn">(${cs.filter(osPending).length})</span></label>
@@ -174,14 +181,14 @@ function UpdateAll() {
     <div class="picklist" id="allpick" ref=${list}>${rows.length ? rows.map(c => html`<div class="pickrow${diskLow(c) ? " full" : ""}" key=${c.vmid} data-vmid=${c.vmid} title=${diskLow(c) ? "Skipped: the disk is too full to update safely" : null}>
         ${rows.length > 1 && html`<${Grip} c=${c} rows=${rows} order=${order} setOrder=${setOrder} list=${list} />`}
         <label><span><input type="checkbox" checked=${!off.has(c.vmid) && !diskLow(c)} disabled=${diskLow(c)} onChange=${e => togglePick(c.vmid, e.target.checked)} /> ${c.vmid} · ${c.name}</span><span class="muted small">${what(c)}</span></label></div>`)
-      : html`<div class="muted small" style="padding:10px">Nothing to update. Everything selected is up to date.</div>`}</div>
+      : html`<div class="muted small pad">Nothing to update. Everything selected is up to date.</div>`}</div>
     <div class="muted small allfoot"><span id="allsummary">${picked.length ? `${plural(steps, "update")} across ${plural(picked.length, "container")}.` : ""}${rows.length > 1 ? " Drag the items to change the update order." : ""}</span>
       ${custom && html`<button type="button" class="linkbtn" id="allreset" onClick=${() => setOrder(byId)}>Reset order</button>`}</div>
     <p><label class="check"><input type="checkbox" id="allsnap" checked=${snapshot} onChange=${e => setSnapshot(e.target.checked)} /> Take a snapshot before each update</label></p>
     <p id="allrestartwrap" hidden=${!os}><label class="check">Restart after package updates${" "}
       <select id="allrestart" onChange=${e => setRestart(e.target.value)}><${RestartOptions} value=${restart} /></select></label></p>
     <p><label class="check"><input type="checkbox" id="allstop" checked=${stop} onChange=${choose("stop")} /> Stop at the first failure</label></p>
-    <div class="actions" style="justify-content:flex-end">
+    <div class="actions end">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="allgo" disabled=${!picked.length}>${picked.length ? `Update ${plural(picked.length, "container")}` : "Start"}</button>
     </div>
@@ -190,7 +197,7 @@ function UpdateAll() {
 
 export async function openUpdateAll() {
   if (!state.data) return;
-  if (state.data.batch?.status === "running") return alert("An update-all run is already in progress.");
+  if (state.data.batch?.status === "running") return toast("An update-all run is already in progress.");
   const ok = await openDialog("all");
   if (!ok) return;
   const { app, os, stop } = allChoice;
@@ -209,7 +216,7 @@ export async function openUpdateAll() {
       only: Object.fromEntries(order.map(id => [id, both.includes(id) ? ["app", "os"] : appIds.includes(id) ? ["app"] : ["os"]])),
     });
     refresh();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message); }
 }
 
 // ---- Automatic updates (the global settings) ----
@@ -272,7 +279,7 @@ function Notifications({ cur }) {
     } catch (e) { setErr(e.message); }
   };
   return html`<${Modal} id="notifydlg" onOk=${save}>
-    <h3 style="margin-top:0">Notifications</h3>
+    <h3>Notifications</h3>
     <p class="muted small">New app updates, package updates and new lxcwatch versions are sent once each to every channel you set up, along with the results of automatic updates.</p>
     <div class="setgrid" id="notifygrid">
       <span>ntfy</span>
@@ -297,7 +304,7 @@ function Notifications({ cur }) {
     </div>
     <${NotifyTest} cur=${cur} n=${n} />
     <p class="err small" id="notifyerr">${err}</p>
-    <div class="actions" style=${END}>
+    <div class="actions rev">
       <button value="ok" class="primary">Save</button>
       <button value="cancel" formnovalidate>Cancel</button>
     </div>
@@ -307,7 +314,7 @@ function Notifications({ cur }) {
 export async function openNotifications() {
   document.querySelector("#menu").open = false;
   try { await openDialog("notifications", { cur: await api("/api/notify") }); }
-  catch (e) { alert(e.message); }
+  catch (e) { toast(e.message); }
 }
 
 function Settings({ current }) {
@@ -325,9 +332,9 @@ function Settings({ current }) {
     } catch (e) { setErr(e.message); }
   };
   return html`<${Modal} id="setdlg" onOk=${save}>
-    <h3 style="margin-top:0">Automatic updates</h3>
+    <h3>Automatic updates</h3>
     <p><label class="check"><input type="checkbox" id="setauto" checked=${f.enabled} onChange=${set("enabled", "checked")} /> Install updates automatically in a maintenance window</label></p>
-    <p class="muted small" style="margin-top:-4px">Only containers you opt in are updated. Choose what each one gets in its Details, or select several in the table and use <b>Automatic updates</b> in the bar that appears.</p>
+    <p class="muted small lead">Only containers you opt in are updated. Choose what each one gets in its Details, or select several in the table and use <b>Automatic updates</b> in the bar that appears.</p>
     <div class="setgrid">
       <label for="setstart">Window</label>
       <span><input type="time" id="setstart" class="field short" required value=${f.start} onInput=${set("start")} /> to <input type="time" id="setend" class="field short" required value=${f.end} onInput=${set("end")} />
@@ -343,7 +350,7 @@ function Settings({ current }) {
     </div>
     <div class="whatsnew small" id="setstatus">${current.status.next_at && html`Next window: <b>${fmtWhen(current.status.next_at)}</b>. `}${runSummary(current.status.last_run)}</div>
     <p class="err small" id="seterr">${err}</p>
-    <div class="actions" style=${END}>
+    <div class="actions rev">
       <button value="ok" class="primary">Save</button>
       <button value="cancel" formnovalidate>Cancel</button>
     </div>
@@ -353,7 +360,7 @@ function Settings({ current }) {
 export async function openSettings() {
   document.querySelector("#menu").open = false;
   try { await openDialog("settings", { current: await api("/api/settings") }); }
-  catch (e) { alert(e.message); }
+  catch (e) { toast(e.message); }
 }
 
 // ---- Automatic updates for several containers ----
@@ -363,11 +370,11 @@ function AutoBulk({ count, cs }) {
   const [rollback, setRollback] = useState(cs.length > 0 && cs.every(c => c.auto?.rollback));
   const auto = state.data.auto;
   return html`<${Modal} id="autodlg" onOk=${close => close(policy ? { policy, rollback } : null)}>
-    <h3 style="margin-top:0" id="autotitle">Automatic updates for ${plural(count, "container")}</h3>
+    <h3 id="autotitle">Automatic updates for ${plural(count, "container")}</h3>
     <div class="autopick" id="autopick">${AUTO_POLICIES.map(([k, , long, desc]) => html`<label key=${k}><input type="radio" name="autopol" value=${k} checked=${policy === k} onChange=${() => setPolicy(k)} /><b>${long}</b><span class="muted small">${desc}</span></label>`)}</div>
     <p><label class="check"><input type="checkbox" id="autorb" checked=${rollback} onChange=${e => setRollback(e.target.checked)} /> Roll back to the snapshot if an update fails</label></p>
     <p class="muted small" id="autonote">${auto?.enabled ? `Runs in the maintenance window; the next one starts ${auto.next_at ? fmtWhen(auto.next_at) : "soon"}.` : "Automatic updates are turned off (Automatic updates in the menu). This only sets what each container would get."}</p>
-    <div class="actions" style=${END}>
+    <div class="actions rev">
       <button value="ok" class="primary">Apply</button>
       <button value="cancel">Cancel</button>
     </div>
@@ -400,7 +407,7 @@ function Snapshot({ c }) {
     } catch (e) { setErr(e.message); nameInput.current.focus(); }
   };
   return html`<${Modal} id="snapdlg" onOk=${take} onOpen=${() => nameInput.current.select()}>
-    <h3 style="margin-top:0" id="snaptitle">Take a snapshot of ${c.vmid} · ${c.name}</h3>
+    <h3 id="snaptitle">Take a snapshot of ${c.vmid} · ${c.name}</h3>
     <p><label class="small" for="snapname"><b>Name</b></label><br />
       <input id="snapname" class="field" maxlength="40" autocomplete="off" spellcheck="false" ref=${nameInput} value=${name} onInput=${e => setName(e.target.value)} /></p>
     <p><label class="small" for="snapdesc"><b>Description</b> <span class="muted">(optional)</span></label><br />
@@ -408,7 +415,7 @@ function Snapshot({ c }) {
     <p class="muted small">Starts with a letter; letters, digits, - and _ only. Manual snapshots are never removed automatically. Delete them here when you no longer need them.</p>
     <p class="err small" id="snaperr">${err}</p>
     ${/* Primary button first so Enter takes the snapshot; row-reverse keeps it on the right. */ ""}
-    <div class="actions" style=${END}>
+    <div class="actions rev">
       <button value="ok" class="primary" id="snapgo">Take snapshot</button>
       <button value="cancel">Cancel</button>
     </div>
@@ -435,11 +442,11 @@ function ReleaseUpgrade({ c }) {
     : html`<div class="list">${check.checks.map(ch => html`<div key=${ch.text}><span><span class="badge ${CHECK_BADGE[ch.level] || "bad"}">${CHECK_ICON[ch.level]}</span> ${ch.text}</span></div>`)}</div>
       ${check.blocked && html`<p class="err">Fix the ⛔ items before upgrading.</p>`}`;
   return html`<${Modal} id="reldlg" onOk=${close => close({ snapshot })}>
-    <h3 style="margin-top:0" id="reltitle">Upgrade ${c.vmid} · ${c.name} to Debian ${c.release.target} (${c.release.to})?</h3>
+    <h3 id="reltitle">Upgrade ${c.vmid} · ${c.name} to Debian ${c.release.target} (${c.release.to})?</h3>
     <div id="relbody" class="small">${body}</div>
     <p><label class="check"><input type="checkbox" id="relsnap" checked=${snapshot} onChange=${e => setSnapshot(e.target.checked)} /> Take a snapshot first (strongly recommended)</label></p>
     <p class="muted small">Takes several minutes. The container restarts at the end. Apps that depend on third-party repos or specific library versions can break. Check them afterwards, and roll back to the snapshot if needed.</p>
-    <div class="actions" style="justify-content:flex-end">
+    <div class="actions end">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="relgo" disabled=${!ready || check.blocked}>${ready ? `Upgrade to Debian ${c.release.target}` : "Upgrade"}</button>
     </div>
@@ -454,11 +461,11 @@ export async function openReleaseUpgrade(c) {
     const r = await post(`/api/containers/${c.vmid}/release-upgrade`, { snapshot: ok.snapshot });
     openJob(r.job, c.vmid);
     refresh();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message); }
 }
 
-// table.js adds the phones' filter sheet.
-export const DIALOGS = { confirm: Confirm, all: UpdateAll, settings: Settings, notifications: Notifications, auto: AutoBulk, snapshot: Snapshot, release: ReleaseUpgrade };
+// toolbar.js adds the phones' filter sheet.
+export const DIALOGS = { ask: Ask, confirm: Confirm, all: UpdateAll, settings: Settings, notifications: Notifications, auto: AutoBulk, snapshot: Snapshot, release: ReleaseUpgrade };
 
 export function Dialogs() {
   const d = state.dialog;

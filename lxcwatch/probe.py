@@ -227,7 +227,9 @@ fi
 
 
 # For the restart-if-needed check after package updates in a VM.
-KERNEL_CHECK = r"""kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V 2>/dev/null | tail -n 1); if [ -n "$kn" ] && [ "$kn" != "$kr" ]; then echo "(kernel $kn)"; fi"""
+# NEWEST_KERNEL sets kr (running) and kn (newest installed); jobs.py uses it too.
+NEWEST_KERNEL = r"""kr=$(uname -r); kn=$(ls /lib/modules 2>/dev/null | sort -V 2>/dev/null | tail -n 1)"""
+KERNEL_CHECK = NEWEST_KERNEL + r"""; if [ -n "$kn" ] && [ "$kn" != "$kr" ]; then echo "(kernel $kn)"; fi"""
 
 
 def probe_script(refresh: bool, guest: str = "lxc") -> str:

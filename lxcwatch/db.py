@@ -66,15 +66,28 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 """
 
+# Job columns for lists: everything but the log.
+JOB_COLS = "id, vmid, node, kind, snapshot, status, rc, created_at, finished_at, auto"
+
 
 class DB:
+    """The SQLite store. Every call is quick and synchronous: lxcwatch is one
+    process and calls these from its event loop (job logs are written in
+    batches, see Jobs._emit). The lock only matters if a thread ever shares it."""
+
     def __init__(self, data_dir: str):
         os.makedirs(data_dir, exist_ok=True)
         self.conn = sqlite3.connect(os.path.join(data_dir, "lxcwatch.db"), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
+        # Bumped on every write, so callers can cache what they built from the database.
+        self.version = 0
         with self.lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
+            # WAL with synchronous=NORMAL stays consistent after a crash; only the
+            # last moments of writes can be lost, and it skips an fsync per commit.
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.executescript(SCHEMA)
             # Columns added after the first release.
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(containers)")}
@@ -91,6 +104,7 @@ class DB:
 
     def _exec(self, sql: str, params=()) -> sqlite3.Cursor:
         with self.lock, self.conn:
+            self.version += 1
             return self.conn.execute(sql, params)
 
     def _all(self, sql: str, params=()) -> list[dict]:
@@ -119,11 +133,19 @@ class DB:
             )
 
     def forget_missing(self, present: set[int]) -> None:
-        rows = self._all("SELECT vmid FROM containers")
-        for r in rows:
-            if r["vmid"] not in present:
-                self._exec("DELETE FROM containers WHERE vmid=?", (r["vmid"],))
-                self._exec("DELETE FROM auto_policy WHERE vmid=?", (r["vmid"],))
+        """Forget guests that are gone: their scan results, automatic update
+        policy and notification state. Their jobs stay, as history."""
+        gone = [r["vmid"] for r in self._all("SELECT vmid FROM containers") if r["vmid"] not in present]
+        if not gone:
+            return
+        marks = ",".join("?" * len(gone))
+        with self.lock, self.conn:
+            self.version += 1
+            self.conn.execute(f"DELETE FROM containers WHERE vmid IN ({marks})", gone)
+            self.conn.execute(f"DELETE FROM auto_policy WHERE vmid IN ({marks})", gone)
+            for vmid in gone:  # keys are "<vmid>|..." and "<vmid>:..."
+                self.conn.execute("DELETE FROM first_seen WHERE key LIKE ?", (f"{vmid}|%",))
+                self.conn.execute("DELETE FROM notified WHERE key LIKE ?", (f"{vmid}:%",))
 
     def containers(self) -> list[dict]:
         rows = self._all("SELECT * FROM containers ORDER BY vmid")
@@ -159,12 +181,28 @@ class DB:
         return rows[0] if rows else None
 
     def jobs(self, vmid: int | None = None, limit: int = 50, node: str | None = None) -> list[dict]:
-        cols = "id, vmid, node, kind, snapshot, status, rc, created_at, finished_at, auto"
         if node is not None:  # a node's own updates
-            return self._all(f"SELECT {cols} FROM jobs WHERE kind='node' AND node=? ORDER BY created_at DESC LIMIT ?", (node, limit))
+            return self._all(f"SELECT {JOB_COLS} FROM jobs WHERE kind='node' AND node=? ORDER BY created_at DESC LIMIT ?", (node, limit))
         if vmid is None:
-            return self._all(f"SELECT {cols} FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
-        return self._all(f"SELECT {cols} FROM jobs WHERE vmid=? ORDER BY created_at DESC LIMIT ?", (vmid, limit))
+            return self._all(f"SELECT {JOB_COLS} FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
+        return self._all(f"SELECT {JOB_COLS} FROM jobs WHERE vmid=? ORDER BY created_at DESC LIMIT ?", (vmid, limit))
+
+    def _latest_by(self, where: str, group: str) -> dict:
+        # SQLite takes the bare columns from the row that has the MAX().
+        rows = self._all(f"SELECT {JOB_COLS}, MAX(created_at) AS newest FROM jobs WHERE {where} GROUP BY {group}")
+        out = {}
+        for r in rows:
+            del r["newest"]
+            out[r[group]] = r
+        return out
+
+    def latest_jobs(self) -> dict[int, dict]:
+        """The newest job of each guest (node jobs aside), by vmid."""
+        return self._latest_by("kind != 'node'", "vmid")
+
+    def latest_node_jobs(self) -> dict[str, dict]:
+        """The newest update of each Proxmox node, by node name."""
+        return self._latest_by("kind = 'node'", "node")
 
     def unfinished_jobs(self) -> list[dict]:
         return self._all("SELECT * FROM jobs WHERE status IN ('queued', 'running')")
@@ -199,11 +237,18 @@ class DB:
         rows = self._all(f"SELECT MAX(finished_at) AS at FROM jobs WHERE vmid=? AND status='success' AND kind IN ({marks})", (vmid, *kinds))
         return rows[0]["at"] or 0.0
 
+    def last_successes(self, kinds: tuple[str, ...] = ("app", "os")) -> dict[int, float]:
+        """last_success() for every guest at once."""
+        marks = ",".join("?" * len(kinds))
+        rows = self._all(f"SELECT vmid, MAX(finished_at) AS at FROM jobs WHERE status='success' AND kind IN ({marks}) GROUP BY vmid", kinds)
+        return {r["vmid"]: r["at"] or 0.0 for r in rows}
+
     # version history
 
     def add_changes(self, vmid: int, changes: list[dict], job: str | None, at: float | None = None) -> None:
         at = at or time.time()
         with self.lock, self.conn:
+            self.version += 1
             self.conn.executemany(
                 "INSERT INTO changes (vmid, at, kind, name, old, new, job) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(vmid, at, c["kind"], c["name"], c.get("old"), c.get("new"), job) for c in changes])
@@ -223,6 +268,12 @@ class DB:
     def prune_changes(self, before: float) -> None:
         self._exec("DELETE FROM changes WHERE at < ?", (before,))
 
+    def prune_marks(self, before: float) -> None:
+        """Drop old notification and first-seen marks. An update still pending
+        after this long is announced once more, which is fine."""
+        self._exec("DELETE FROM notified WHERE at < ?", (before,))
+        self._exec("DELETE FROM first_seen WHERE at < ?", (before,))
+
     # notifications / misc
 
     def was_notified(self, key: str) -> bool:
@@ -240,3 +291,17 @@ class DB:
 
     def set(self, key: str, value: str) -> None:
         self._exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def get_json(self, key: str, default=None):
+        """A kv value stored as JSON; `default` if it's missing or unreadable."""
+        raw = self.get(key)
+        if raw is None:
+            return default
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return default
+        return default if value is None else value
+
+    def set_json(self, key: str, value) -> None:
+        self.set(key, json.dumps(value))

@@ -8,9 +8,11 @@ a new Debian release.
 
 import re
 import shlex
-import time
 
 import httpx
+
+from .cache import TTLCache
+from .guest import APT_OPTS
 
 DEBIAN_CODENAMES = {
     10: "buster", 11: "bullseye", 12: "bookworm", 13: "trixie", 14: "forky", 15: "duke",
@@ -24,7 +26,7 @@ set -e
 FROM=__FROM__
 TO=__TO__
 export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none NEEDRESTART_MODE=a
-O="-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+O="__APT_OPTS__"
 . /etc/os-release
 if [ "${VERSION_CODENAME:-}" != "$FROM" ]; then
   echo "[lxcwatch] container is on ${VERSION_CODENAME:-unknown}, expected $FROM; nothing changed"; exit 3
@@ -85,7 +87,7 @@ def upgrade_script(from_codename: str, to_codename: str) -> str:
     known = set(DEBIAN_CODENAMES.values())
     if from_codename not in known or to_codename not in known:
         raise ValueError("unknown Debian codename")
-    return UPGRADE_SCRIPT.replace("__FROM__", from_codename).replace("__TO__", to_codename)
+    return UPGRADE_SCRIPT.replace("__FROM__", from_codename).replace("__TO__", to_codename).replace("__APT_OPTS__", APT_OPTS)
 
 
 # Collected by the probe on Debian containers (see probe.py).
@@ -111,20 +113,23 @@ fi
 """
 
 
-async def debian_stable(http: httpx.AsyncClient, cache: dict) -> int | None:
+async def debian_stable(http: httpx.AsyncClient, cache: TTLCache) -> int | None:
     """Current Debian stable major, from the mirror's Release file (cached a day)."""
-    hit = cache.get("debian_stable")
-    if hit and time.time() - hit[0] < 86400:
-        return hit[1]
-    try:
-        r = await http.get("https://deb.debian.org/debian/dists/stable/Release", headers={"Range": "bytes=0-2047"}, timeout=10)
-        m = re.search(r"^Version:\s*(\d+)", r.text, re.M)
-        value = int(m.group(1)) if m else None
-    except httpx.HTTPError:
-        value = None
-    if value:
-        cache["debian_stable"] = (time.time(), value)
-    return value
+    key = ("debian_stable",)
+    hit, value = cache.get(key, 86400, fresh=False)
+    if hit:
+        return value
+
+    async def fetch():
+        try:
+            r = await http.get("https://deb.debian.org/debian/dists/stable/Release", headers={"Range": "bytes=0-2047"}, timeout=10)
+            m = re.search(r"^Version:\s*(\d+)", r.text, re.M)
+            value = int(m.group(1)) if m else None
+        except httpx.HTTPError:
+            value = None
+        return cache.put(key, value) if value else None  # a failure is retried next scan
+
+    return await cache.once(key, fetch)
 
 
 def is_debian_source(line: str) -> bool:
@@ -179,16 +184,18 @@ def container_checks(info: dict, rel: dict) -> list[dict]:
     return checks
 
 
-HOST_CHECK = (
-    "f=/usr/share/perl5/PVE/LXC/Setup/Debian.pm; "
-    "echo \"pveversion=$(pveversion 2>/dev/null)\"; "
-    "grep -oE 'DEBIAN_MAXIMUM_RELEASE => [0-9]+|unsupported debian version|version <= [0-9]+' $f 2>/dev/null | sed 's/^/pm:/'; "
-    "pct config {vmid} | grep -E '^(features|unprivileged):' | sed 's/^/cfg:/'"
-)
+def host_check(vmid: int) -> str:
+    """Node command: what the Proxmox host supports, for upgrading container `vmid`."""
+    return (
+        "f=/usr/share/perl5/PVE/LXC/Setup/Debian.pm; "
+        "echo \"pveversion=$(pveversion 2>/dev/null)\"; "
+        "grep -oE 'DEBIAN_MAXIMUM_RELEASE => [0-9]+|unsupported debian version|version <= [0-9]+' $f 2>/dev/null | sed 's/^/pm:/'; "
+        f"pct config {int(vmid)} | grep -E '^(features|unprivileged):' | sed 's/^/cfg:/'"
+    )
 
 
 def host_checks(output: str, target: int) -> list[dict]:
-    """Interpret HOST_CHECK output for upgrading a container to Debian `target`."""
+    """Interpret host_check() output for upgrading a container to Debian `target`."""
     checks = []
     pm = [l[3:] for l in output.splitlines() if l.startswith("pm:")]
     cfg = {l[4:].split(":", 1)[0]: l[4:].split(":", 1)[1].strip() for l in output.splitlines() if l.startswith("cfg:")}

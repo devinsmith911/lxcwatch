@@ -130,10 +130,10 @@ def jobs_for(tmp_path, nodes=("pve1", "pve2")):
     db.upsert_seen(102, "pve2", "b", "running", "")
     db.save_scan(102, {"pkgmgr": "apt"}, None)
     cluster = SimpleNamespace(nodes={n: n for n in nodes}, node_info=[{"name": n, "online": True} for n in nodes])
-    cfg = SimpleNamespace(job_concurrency=1, disk_min_free_mb=500)
+    cfg = SimpleNamespace(job_concurrency=1, disk_min_free_mb=500, github_token=None, docker_prune=False)
     j = Jobs.__new__(Jobs)
-    j.cfg, j.db, j.cluster, j.active, j.tasks = cfg, db, cluster, {}, set()
-    j._spawn = lambda coro: coro.close()
+    j.cfg, j.db, j.cluster, j.active, j.tasks, j.done = cfg, db, cluster, {}, set(), {}
+    j.spawn = lambda coro: coro.close()
     return j
 
 

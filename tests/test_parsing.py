@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from lxcwatch.cache import TTLCache
 from lxcwatch.jobs import MARK, clean_line, node_script
 from lxcwatch.probe import parse_probe, probe_script
 from lxcwatch.upstream import Check, build_components, deb_upstream_version, package_components, parse_checks, strip_v
@@ -592,7 +593,7 @@ def _upstream_with(handler, monkeypatch):
     u = up.Upstream.__new__(up.Upstream)
     u.cfg = type("C", (), {"scripts_base": "https://scripts.example"})()
     u.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    u._cache, u.published = {}, {}
+    u.cache, u.published = TTLCache(), {}
     return u
 
 

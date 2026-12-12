@@ -9,7 +9,6 @@ or the user resumes it.
 """
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -17,7 +16,8 @@ from datetime import date, datetime, timedelta
 from datetime import time as dtime
 
 from . import notify
-from .jobs import AUTO_SNAPSHOT_PREFIX
+from .jobs import AUTO_SNAPSHOT_PREFIX, SNAPSHOT_FAILED
+from .upstream import is_retired
 
 log = logging.getLogger(__name__)
 
@@ -30,15 +30,12 @@ MAX_AGE_DAYS = 60
 
 def load_order(db) -> list[int]:
     """The update order from the Update all dialog: guest IDs, first to last."""
-    try:
-        order = json.loads(db.get("update_order") or "[]")
-    except ValueError:
-        return []
+    order = db.get_json("update_order", [])
     return [v for v in order if isinstance(v, int)] if isinstance(order, list) else []
 
 
 def load_settings(db) -> dict:
-    saved = json.loads(db.get("auto_settings") or "{}")
+    saved = db.get_json("auto_settings", {})
     return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
 
 
@@ -162,8 +159,7 @@ def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now:
         if any(not f.get("superseded") for f in c.get("failures", [])):
             skip("a community-script failure needs a look")
             continue
-        state = c.get("script_state") or {}
-        if state.get("state") == "deleted" or (state.get("found") is False and state.get("message")):
+        if is_retired(c.get("script_state")):
             skip("its community-script was retired")
             continue
         if c.get("pkg_stale"):
@@ -185,7 +181,7 @@ def plan(containers: list[dict], policies: dict[int, dict], settings: dict, now:
                 mine.append({"vmid": c["vmid"], "name": c["name"], "kind": "app", "snapshot": True})
         pkgs = c.get("packages", [])
         if policy == "security":
-            pkgs = [p for p in pkgs if p["security"]]
+            pkgs = notify.wanted_packages(pkgs, "security")
         names = [p["name"] for p in pkgs if not (own and p["name"] == "lxcwatch")]
         if names:
             explicit = policy == "security" or own and len(names) < len(pkgs)
@@ -209,7 +205,7 @@ class AutoUpdater:
         return bool(self.task and not self.task.done())
 
     def last_run(self) -> dict | None:
-        return json.loads(self.db.get("auto_last_run") or "null")
+        return self.db.get_json("auto_last_run")
 
     def paused(self, vmid: int, policy: dict | None) -> bool:
         return is_paused(policy, self.db.last_success(vmid))
@@ -234,7 +230,7 @@ class AutoUpdater:
 
     async def _run(self, s: dict) -> None:
         run = {"started_at": time.time(), "finished_at": None, "status": "running", "steps": [], "skipped": []}
-        self.db.set("auto_last_run", json.dumps(run))
+        self.db.set_json("auto_last_run", run)
         try:
             await self.scan()
             policies = self.db.auto_policies()
@@ -252,7 +248,7 @@ class AutoUpdater:
             log.exception("automatic update run failed")
             run["status"], run["error"] = "failed", str(e)
         run["finished_at"] = time.time()
-        self.db.set("auto_last_run", json.dumps(run))
+        self.db.set_json("auto_last_run", run)
         await self._notify(run)
 
     async def _after_step(self, step: dict) -> None:
@@ -260,7 +256,7 @@ class AutoUpdater:
             return
         what = "app" if step["kind"] == "app" else "package"
         job = self.db.job(step["job"]) if step.get("job") else None
-        if job and job.get("rc") == 90:  # the job script's code for "snapshot failed, nothing changed"
+        if job and job.get("rc") == SNAPSHOT_FAILED:
             step["note"] = "the snapshot couldn't be taken; does this storage support snapshots?"
             self.db.pause_auto(step["vmid"], f"the snapshot before the automatic {what} update couldn't be taken")
             return
@@ -268,7 +264,7 @@ class AutoUpdater:
         self.db.pause_auto(step["vmid"], f"the automatic {what} update failed{why}")
         pol = self.db.auto_policies().get(step["vmid"]) or {}
         snap = (job or {}).get("snapshot") or ""
-        if not (pol.get("rollback") and snap.startswith(AUTO_SNAPSHOT_PREFIX) and job.get("rc") != 90):
+        if not (pol.get("rollback") and snap.startswith(AUTO_SNAPSHOT_PREFIX) and job.get("rc") != SNAPSHOT_FAILED):
             return
         try:
             rb = self.jobs.start(step["vmid"], "rollback", False, target=snap, auto=True)

@@ -10,13 +10,16 @@ import httpx
 from .config import Config
 from .db import DB
 from . import history
-from .guest import AGENT_DOWN, TIMED_OUT, TYPES, exec_cmd, tool
+from .guest import AGENT_DOWN, TIMED_OUT, TYPES, exec_cmd, guest_type, tool
 from .probe import NODE_PROBE, parse_node, parse_probe, probe_script
 from .registry import Registry, compose_components
 from .release import debian_stable, release_info
 from .ssh import SSH
 from . import __version__
 from .upstream import FRESH_SINCE, Upstream, build_components, error_text, package_components, parse_checks, version_tuple
+
+# Notification and first-seen marks are kept this long (db.prune_marks).
+MARKS_KEEP_DAYS = 365
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +33,7 @@ def stored_self_update(db: DB) -> dict | None:
     After an upgrade the stored entry can name the version now running until
     the next check, so compare against the running version here.
     """
-    found = json.loads(db.get("self_update") or "null")
+    found = db.get_json("self_update")
     mine, theirs = version_tuple(__version__), version_tuple((found or {}).get("version"))
     if not (mine and theirs and theirs > mine):
         return None
@@ -59,14 +62,15 @@ def probe_error(kind: str, r) -> str:
 
 
 class Cluster:
-    def __init__(self, cfg: Config, ssh: SSH, db: DB, upstream: Upstream):
+    def __init__(self, cfg: Config, ssh: SSH, db: DB, upstream: Upstream, active: dict | None = None):
         self.cfg, self.ssh, self.db, self.upstream = cfg, ssh, db, upstream
         self.registry = Registry(upstream)
         self.nodes: dict[str, str] = {}
         self.scan_lock = asyncio.Lock()
         self.scanning: set[int] = set()
         self.scan_progress: dict | None = None  # {"done", "total"} once a full scan knows its containers
-        self.is_busy = lambda vmid: False  # set by Jobs
+        # Running jobs, shared with Jobs: vmid (or "node:<name>") -> job id.
+        self.active: dict[int | str, str] = active if active is not None else {}
         self.last_error: str | None = None
         self.cluster_name: str | None = None
         self.node_info: list[dict] = []
@@ -77,11 +81,12 @@ class Cluster:
     # The last discovery is kept in the database, so after a restart (an
     # upgrade, say) the dashboard shows the cluster and its nodes as last seen
     # instead of "connecting" until the next scan.
+    def is_busy(self, key: int | str) -> bool:
+        """Whether a job runs on this guest (vmid) or node ("node:<name>")."""
+        return key in self.active
+
     def _load_discovery(self) -> None:
-        try:
-            saved = json.loads(self.db.get("discovery") or "{}")
-        except ValueError:
-            return
+        saved = self.db.get_json("discovery", {})
         if not saved:
             return
         self.nodes = {k: v for k, v in (saved.get("nodes") or {}).items() if k not in self.cfg.ignore_nodes}
@@ -90,8 +95,8 @@ class Cluster:
         self.contact = saved.get("contact") or self.contact
 
     def _save_discovery(self) -> None:
-        self.db.set("discovery", json.dumps({"nodes": self.nodes, "node_info": self.node_info,
-                                             "cluster_name": self.cluster_name, "contact": self.contact}))
+        self.db.set_json("discovery", {"nodes": self.nodes, "node_info": self.node_info,
+                                       "cluster_name": self.cluster_name, "contact": self.contact})
 
     def addr_override(self, node: str) -> str | None:
         return self.cfg.node_addresses.get(node)
@@ -165,7 +170,7 @@ class Cluster:
         latest = await self.upstream.lxcwatch_latest()
         mine, theirs = version_tuple(__version__), version_tuple((latest or {}).get("version"))
         newer = bool(mine and theirs and theirs > mine)
-        self.db.set("self_update", json.dumps({"current": __version__, **latest} if newer else None))
+        self.db.set_json("self_update", {"current": __version__, **latest} if newer else None)
 
     async def _scan_all(self) -> None:
         async with self.scan_lock:
@@ -192,8 +197,10 @@ class Cluster:
                 await asyncio.gather(self.scan_nodes(), *(one(ct) for ct in cts))
             finally:
                 self.scan_progress = None
-            self.db.set("last_scan", json.dumps({"at": time.time(), "took": round(time.time() - started, 1), "count": len(cts)}))
+            self.db.set_json("last_scan", {"at": time.time(), "took": round(time.time() - started, 1), "count": len(cts)})
             self.db.prune_changes(time.time() - history.KEEP_DAYS * 86400)
+            self.db.prune_marks(time.time() - MARKS_KEEP_DAYS * 86400)
+            self.upstream.cache.sweep()
 
     async def scan_one(self, vmid: int, rediscover: bool = True, fresh: bool = False, after_job: bool = False) -> None:
         """Scan one guest. `after_job`: a job just ended, so a VM's guest agent
@@ -216,8 +223,26 @@ class Cluster:
                 return True
         return False
 
+    async def refresh_guest(self, vmid: int) -> bool:
+        """Update one guest's status and uptime from Proxmox: much lighter than
+        a full discover(). False if that didn't work (moved to another node, say)."""
+        row = self.db.container(vmid)
+        if not row:
+            return False
+        kind = guest_type(row)
+        try:
+            st = await self.pvesh(f"/nodes/{row['node']}/{kind}/{vmid}/status/current", timeout=30)
+        except Exception as e:
+            log.info("status of %s: %s", vmid, e)
+            return False
+        status = st.get("status") or row["status"]
+        uptime = st.get("uptime") if status == "running" else None
+        self.db.upsert_seen(vmid, row["node"], st.get("name") or row["name"], status, row["tags"] or "",
+                            time.time() - uptime if uptime else None, kind)
+        return True
+
     async def _scan_one(self, vmid: int, rediscover: bool, after_job: bool = False) -> None:
-        if rediscover:
+        if rediscover and not await self.refresh_guest(vmid):
             try:
                 await self.discover()
             except Exception as e:
@@ -233,7 +258,7 @@ class Cluster:
             return
         self.scanning.add(vmid)
         try:
-            kind = row.get("type") or "lxc"
+            kind = guest_type(row)
             script = probe_script(self.cfg.refresh_packages, kind)
             addr = await self.resolve(row["node"])
             cmd = exec_cmd(kind, vmid, script, timeout=280)
@@ -268,10 +293,7 @@ class Cluster:
 
     def node_scans(self) -> dict[str, dict]:
         """Last scan per node: {name: {info, error, scanned_at}}."""
-        try:
-            return json.loads(self.db.get("node_scans") or "{}")
-        except ValueError:
-            return {}
+        return self.db.get_json("node_scans", {})
 
     async def scan_nodes(self) -> None:
         await asyncio.gather(*(self.scan_node(n["name"]) for n in self.node_info if n["online"]))
@@ -296,7 +318,7 @@ class Cluster:
             entry["info"] = scans[name].get("info")
         scans = {n: s for n, s in scans.items() if n in self.nodes or n == name}
         scans[name] = {**entry, "scanned_at": time.time()}
-        self.db.set("node_scans", json.dumps(scans))
+        self.db.set_json("node_scans", scans)
 
     async def _resolve(self, info: dict) -> None:
         checks = []
@@ -312,12 +334,16 @@ class Cluster:
                     checks = parse_checks(text)
             except httpx.HTTPError as e:
                 info["upstream_errors"].append(f"fetching ct/{info['script']}.sh: {error_text(e)}")
+        results = await asyncio.gather(*(self.upstream.latest(c.forge, c.repo, c.tag_prefix) for c in checks),
+                                       return_exceptions=True)
         latest: dict[tuple[str, str], str | None] = {}
-        for c in checks:
-            try:
-                latest[(c.forge, c.repo)] = await self.upstream.latest(c.forge, c.repo, c.tag_prefix)
-            except httpx.HTTPError as e:
-                info["upstream_errors"].append(f"{c.repo}: {error_text(e)}")
+        for c, result in zip(checks, results):
+            if isinstance(result, httpx.HTTPError):
+                info["upstream_errors"].append(f"{c.repo}: {error_text(result)}")
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                latest[(c.forge, c.repo)] = result
         info["components"] = build_components(checks, info["versions"], latest)
         for comp in info["components"]:
             if comp.get("target_tag") and comp.get("repo"):
@@ -330,7 +356,7 @@ class Cluster:
         info["components"] += package_components(
             info.pop("app_packages", []), [info["script"], info["slug"], info.get("script_app")],
             info["packages"], info["components"], info.get("os_id"), info.get("os_codename"))
-        info["release"] = release_info(info, await debian_stable(self.upstream.http, self.upstream._cache))
+        info["release"] = release_info(info, await debian_stable(self.upstream.http, self.upstream.cache))
         info["script_state"] = await self.upstream.script_state(info["slug"]) if info["slug"] else None
 
     async def _resolve_embedded(self, info: dict) -> list:
@@ -359,7 +385,7 @@ class Cluster:
         row = self.db.container(vmid)
         if not row:
             raise KeyError(vmid)
-        snaps = await self.pvesh(f"/nodes/{row['node']}/{row.get('type') or 'lxc'}/{vmid}/snapshot", host=await self.resolve(row["node"]))
+        snaps = await self.pvesh(f"/nodes/{row['node']}/{guest_type(row)}/{vmid}/snapshot", host=await self.resolve(row["node"]))
         return sorted((s for s in snaps if s.get("name") != "current"), key=lambda s: s.get("snaptime") or 0, reverse=True)
 
     async def delete_snapshot(self, vmid: int, name: str) -> None:
@@ -368,7 +394,7 @@ class Cluster:
         row = self.db.container(vmid)
         if not row:
             raise KeyError(vmid)
-        cli = tool(row.get("type") or "lxc")
+        cli = tool(guest_type(row))
         r = await self.ssh.run(await self.resolve(row["node"]), f"{cli} delsnapshot {vmid} {name}", timeout=600)
         if not r.ok:
             raise RuntimeError(r.err.strip() or f"{cli} delsnapshot exited with {r.rc}")

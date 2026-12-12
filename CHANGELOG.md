@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.5.0 (2026-12-12)
+
+### Added
+- **Sign out everywhere** in the menu ends every session, in every browser, for when a device is lost or a session might have leaked.
+- Questions and messages use lxcwatch's own dialogs and a short notice at the bottom of the page, instead of the browser's pop-ups. Confirmations name the guest correctly as CT or VM.
+
+### Changed
+- The dashboard is lighter on the server and the network: polls that find nothing new get an empty "not modified" reply, polling backs off while lxcwatch is unreachable and pauses while the tab is hidden, and searching, filtering and sorting large lists is faster.
+- Rescanning a single guest no longer asks Proxmox about the whole cluster, and upstream release checks for different apps run in parallel. Concurrent checks of the same release share one request.
+- Job logs arrive in batches, so long apt runs no longer slow the page down, and Update all moves on to the next guest as soon as the previous job ends.
+- Old scan history (over a year) and the records of removed containers are cleaned up.
+
+### Security
+- Failed HTTP basic auth attempts count towards the sign-in lockout, like the sign-in page.
+- Stricter browser protections: a Content Security Policy, and the page can no longer be framed by another site. The session cookie is also marked secure when `LXCWATCH_PUBLIC_URL` is `https://`.
+- Links taken from release notes, package metadata and registries only open if they're plain `http(s)` links.
+- A container can no longer point lxcwatch at an arbitrary address: community-scripts names and update URLs read from inside a guest must look like real community-scripts on GitHub, and registry token addresses must use HTTPS (or the registry's own host).
+- Error messages shown in the dashboard are shortened, so a misbehaving guest can't flood it.
+
+### Fixed
+- A job log that reconnected (for example after the laptop slept) showed the lines it already had twice.
+- After lxcwatch restarted mid-job, a Debian release upgrade it picked up again could be recorded as having taken a snapshot that didn't exist.
+- Package update notes ("new", "patch" or "new version") are worked out by the server, so the table, details and notifications always agree.
+
 ## 3.4.1 (2026-12-10)
 
 ### Fixed

@@ -1,5 +1,5 @@
 // What the buttons do: loading data, opening the drawer and dialogs, starting jobs.
-import { api, container, post, pveLabel, state, store, update } from "./core.js";
+import { api, container, post, pveLabel, state, store, toast, update } from "./core.js";
 
 // The server version this page's scripts came with. Home-screen apps (iOS
 // especially) keep a page alive for days, so after an upgrade the page would
@@ -12,24 +12,66 @@ function reloadIfUpgraded(v) {
   else if (v !== loadedVersion && !state.drawer && !document.querySelector("dialog[open], .shellpanel")) location.reload();
 }
 
-export async function refresh() {
+// ---- Loading the dashboard ----
+// The server sends an ETag; the browser revalidates with it, and when nothing
+// changed the page keeps the data it has (same objects, so per-guest caches
+// like the search text stay valid) and only redraws for the relative times.
+let etag = null;
+
+async function load() {
   try {
-    state.data = await api("/api/containers");
+    const r = await fetch("/api/containers", { headers: { "X-Requested-With": "lxcwatch" } });
+    if (r.status === 401) { location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`); return false; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const tag = r.headers.get("etag");
+    const changed = !tag || tag !== etag || !state.data;
+    if (changed) {
+      state.data = await r.json();
+      etag = tag;
+    }
     state.error = null;
     reloadIfUpgraded(state.data.version);
-    const ids = new Set(state.data.containers.map(c => c.vmid));
-    for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
-    if (state.drawer?.type === "ct" && !ids.has(state.drawer.vmid)) closeDrawer();
-    if (state.drawer?.type === "activity") loadActivity();
-    if (state.drawer?.type === "node" && !nodeOf(state.drawer.name)) closeDrawer();
+    if (changed) {
+      const ids = new Set(state.data.containers.map(c => c.vmid));
+      for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
+      if (state.drawer?.type === "ct" && !ids.has(state.drawer.vmid)) closeDrawer();
+      if (state.drawer?.type === "activity") loadActivity();
+      if (state.drawer?.type === "node" && !nodeOf(state.drawer.name)) closeDrawer();
+    }
+    return true;
   } catch (e) {
-    state.error = e.message;
+    state.error = e.message === "Failed to fetch" ? "Can't reach lxcwatch" : e.message;
+    return false;
+  } finally {
+    update();
   }
-  update();
+}
+
+// One request at a time: a refresh asked for while one runs follows it, so a
+// button's refresh always sees what the button did.
+let chain = Promise.resolve(true);
+export const refresh = () => (chain = chain.then(load, load));
+
+// Every 5 seconds while the page is visible; slower after failures (up to a
+// minute); at once when the page comes back into view.
+const POLL = 5000, POLL_MAX = 60000;
+let pollTimer = null, failures = 0;
+function schedule(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, ms);
+}
+async function poll() {
+  if (document.hidden) return;  // visibilitychange starts it again
+  failures = (await refresh()) ? 0 : failures + 1;
+  schedule(failures ? Math.min(POLL_MAX, POLL * 2 ** failures) : POLL);
+}
+export function startPolling() {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
+  poll();
 }
 
 // Runs an API call for a button, reporting a failure rather than throwing.
-export const attempt = fn => fn().catch(e => alert(e.message));
+export const attempt = fn => fn().catch(e => toast(e.message));
 
 // ---- The back button closes what's open ----
 // Each open layer (the drawer, a dialog, the shell) adds one history entry, whose
@@ -55,6 +97,8 @@ addEventListener("popstate", e => {
 
 // ---- Dialogs: main.js renders state.dialog; the promise resolves when it closes ----
 let dialogKey = 0;
+// A yes/no question in a dialog, in place of confirm(). Resolves true or false.
+export const ask = (text, { ok = "OK", danger = false, title } = {}) => openDialog("ask", { text, ok, danger, title }).then(Boolean);
 export const openDialog = (type, props = {}) => new Promise(resolve => {
   state.dialog = { type, props, key: ++dialogKey, resolve };
   layerOpened("dialog", () => document.querySelector("dialog[open]")?.close());
@@ -91,6 +135,7 @@ export async function openDetails(vmid) {
     title: `${c.vmid} · ${c.name}`, sub: `${c.type === "qemu" ? "VM · " : ""}${c.node}${c.script ? ` · ct/${c.script}.sh` : ""}` });
   const [snaps, jobs, changes] = await Promise.allSettled([api(`/api/containers/${vmid}/snapshots`), api(`/api/jobs?vmid=${vmid}`),
     api(`/api/containers/${vmid}/changes`)]);
+  if (state.drawer !== dr) return;  // closed, or something else opened meanwhile
   dr.snaps = snaps;
   dr.jobs = jobs;
   dr.changes = changes;
@@ -104,8 +149,11 @@ export function openActivity() {
 
 async function loadActivity() {
   const dr = state.drawer;
-  try { dr.jobs = await api("/api/jobs?limit=200"); dr.error = null; }
-  catch (e) { dr.error = e.message; }
+  let jobs = null, error = null;
+  try { jobs = await api("/api/jobs?limit=200"); } catch (e) { error = e.message; }
+  if (state.drawer !== dr) return;
+  if (jobs) dr.jobs = jobs;
+  dr.error = error;
   update();
 }
 
@@ -122,8 +170,11 @@ export async function openNode(name) {
   if (!n) return closeDrawer();
   const dr = openDrawer({ type: "node", name, jobs: null, title: name,
     sub: `Proxmox node${n.pve ? ` · ${pveLabel(n)}` : ""}${n.kernel ? ` · kernel ${n.kernel}` : ""}` });
-  try { dr.jobs = await api(`/api/jobs?node=${encodeURIComponent(name)}`); }
-  catch (e) { dr.jobsError = e.message; }
+  let jobs = null, error = null;
+  try { jobs = await api(`/api/jobs?node=${encodeURIComponent(name)}`); } catch (e) { error = e.message; }
+  if (state.drawer !== dr) return;
+  dr.jobs = jobs;
+  dr.jobsError = error;
   update();
 }
 
@@ -134,7 +185,7 @@ export async function updateNode(name) {
     const r = await post(`/api/nodes/${encodeURIComponent(name)}/update`);
     openJob(r.job, null, "node", name);
     refresh();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message); }
 }
 
 // ---- Updates ----
@@ -146,13 +197,13 @@ export async function startUpdate(kind, vmids) {
     if (kind === "os") store("restart", ok.restart);
     const r = await post("/api/update", { vmids, kind, snapshot: ok.snapshot, restart: ok.restart });
     const errs = Object.entries(r.errors);
-    if (errs.length) alert(errs.map(([id, e]) => `${id}: ${e}`).join("\n"));
+    if (errs.length) toast(errs.map(([id, e]) => `${id}: ${e}`).join(" · "));
     const started = Object.entries(r.jobs);
     if (started.length === 1) openJob(started[0][1], Number(started[0][0]));
     state.selected.clear();
     state.selecting = false;
     await refresh();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message); }
 }
 
 // Starts a job from the details panel and shows its log.
@@ -161,7 +212,7 @@ export async function runJob(path, vmid) {
     const r = await post(path);
     openJob(r.job, vmid);
     refresh();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message); }
 }
 
 export async function setAutoPolicy(vmids, policy, rollback) {

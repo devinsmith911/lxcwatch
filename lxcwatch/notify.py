@@ -1,7 +1,6 @@
 """Tell someone when a scan finds something new to update."""
 
 import hashlib
-import json
 import logging
 from urllib.parse import urlparse
 
@@ -39,8 +38,8 @@ URL_FIELDS = tuple(LABELS)
 
 
 def _saved(db: DB) -> dict:
-    saved = json.loads(db.get("notify_settings") or "{}")
-    return {k: v for k, v in saved.items() if k in FIELDS}
+    saved = db.get_json("notify_settings", {})
+    return {k: v for k, v in saved.items() if k in FIELDS} if isinstance(saved, dict) else {}
 
 
 def _locked(cfg: Config) -> dict[str, str]:
@@ -94,7 +93,7 @@ def merge_settings(cfg: Config, db: DB, data: dict) -> tuple[dict, dict]:
 
 def save_settings(cfg: Config, db: DB, data: dict) -> None:
     saved, _ = merge_settings(cfg, db, data)
-    db.set("notify_settings", json.dumps(saved))
+    db.set_json("notify_settings", saved)
 
 
 def pushover_message(lines: list[dict]) -> str:
@@ -125,6 +124,28 @@ def slack_payload(title: str, lines: list[dict], public_url: str | None) -> dict
     if public_url:
         out.append(f"<{public_url}|Open lxcwatch>")
     return {"text": "\n".join(out), "unfurl_links": False, "unfurl_media": False}
+
+
+def wanted_packages(pkgs: list[dict], setting: str) -> list[dict]:
+    """The pending packages a notification is about: none, security only, or all."""
+    if setting == "none":
+        return []
+    return [p for p in pkgs if p["security"]] if setting == "security" else list(pkgs)
+
+
+def _package_line(lines: list[dict], keys: list[str], db: DB, prefix: str, label: str, pkgs: list[dict],
+                  setting: str, vmid: int | None) -> None:
+    """One line for a guest's or node's pending packages, unless this exact set was announced."""
+    pkgs = wanted_packages(pkgs, setting)
+    if not pkgs:
+        return
+    digest = hashlib.sha1("\n".join(sorted(f"{p['name']}={p['to']}" for p in pkgs)).encode()).hexdigest()[:16]
+    key = f"{prefix}:pkg:{digest}"
+    if db.was_notified(key):
+        return
+    kind = "security update" if setting == "security" else "package update"
+    lines.append({"text": f"{label}: {len(pkgs)} {kind}{'s' if len(pkgs) != 1 else ''}", "url": None, "vmid": vmid})
+    keys.append(key)
 
 
 def collect(cfg: Config, db: DB) -> tuple[list[dict], list[str]]:
@@ -160,47 +181,21 @@ def collect(cfg: Config, db: DB) -> tuple[list[dict], list[str]]:
                 lines.append({"text": f"{label}: {comp['name']} {comp['installed']} → {comp['target']}",
                               "url": comp.get("release_url"), "vmid": ct["vmid"]})
                 keys.append(key)
-        if packages == "none":
-            continue
-        pkgs = info.get("packages", [])
-        if packages == "security":
-            pkgs = [p for p in pkgs if p["security"]]
-        if not pkgs:
-            continue
-        digest = hashlib.sha1("\n".join(sorted(f"{p['name']}={p['to']}" for p in pkgs)).encode()).hexdigest()[:16]
-        key = f"{ct['vmid']}:pkg:{digest}"
-        if not db.was_notified(key):
-            kind = "security update" if packages == "security" else "package update"
-            lines.append({"text": f"{label}: {len(pkgs)} {kind}{'s' if len(pkgs) != 1 else ''}", "url": None, "vmid": ct["vmid"]})
-            keys.append(key)
+        _package_line(lines, keys, db, str(ct["vmid"]), label, info.get("packages", []), packages, ct["vmid"])
     _node_lines(db, packages, lines, keys)
     return lines, keys
 
 
 def _node_lines(db: DB, packages: str, lines: list[dict], keys: list[str]) -> None:
     """The Proxmox nodes' own updates, and a new kernel waiting for a reboot."""
-    try:
-        scans = json.loads(db.get("node_scans") or "{}")
-    except ValueError:
-        return
-    for name, scan in sorted(scans.items()):
+    for name, scan in sorted(db.get_json("node_scans", {}).items()):
         info = scan.get("info") or {}
         kernel = info.get("kernel_installed")
         if kernel and not db.was_notified(f"node:{name}:kernel:{kernel}"):
             lines.append({"text": f"Proxmox node {name}: kernel {kernel} is installed, reboot the node to use it",
                           "url": None, "vmid": None, "alert": True})
             keys.append(f"node:{name}:kernel:{kernel}")
-        pkgs = info.get("packages", [])
-        if packages == "security":
-            pkgs = [p for p in pkgs if p["security"]]
-        if packages == "none" or not pkgs:
-            continue
-        digest = hashlib.sha1("\n".join(sorted(f"{p['name']}={p['to']}" for p in pkgs)).encode()).hexdigest()[:16]
-        key = f"node:{name}:pkg:{digest}"
-        if not db.was_notified(key):
-            kind = "security update" if packages == "security" else "package update"
-            lines.append({"text": f"Proxmox node {name}: {len(pkgs)} {kind}{'s' if len(pkgs) != 1 else ''}", "url": None, "vmid": None})
-            keys.append(key)
+        _package_line(lines, keys, db, f"node:{name}", f"Proxmox node {name}", info.get("packages", []), packages, None)
 
 
 async def send(cfg: Config, db: DB, http: httpx.AsyncClient) -> None:
