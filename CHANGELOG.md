@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- An app no longer shows an update to an older version when its project marks an older release line's patch as latest. For example, Forgejo 15.0.14 (LTS) came out after 17.0.4, so 17.0.4 showed as outdated. As with the update script, only newer releases count as updates (a pinned version still does).
+
 ## 3.5.0 (2026-12-12)
 
 ### Added

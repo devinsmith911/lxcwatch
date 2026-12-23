@@ -38,6 +38,42 @@ def version_tuple(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(p) for p in parts)
 
 
+_LABEL_RANK = {"dev": 1, "alpha": 2, "beta": 3, "preview": 4, "pre": 4, "rc": 5}
+
+
+def _version_key(version: str) -> list[int]:
+    """community-scripts' _forge_vkey: the numeric core padded to six parts,
+    a rank for a pre-release label (none ranks highest), the digits after it,
+    and a trailing letter revision (1.2.3a)."""
+    v = re.sub(r"^[^0-9]*", "", version)
+    rev = re.search(r"[0-9]([a-z])$", v.lower())
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)*)(.*)$", v)
+    base, rest = (m.group(1), m.group(2)) if m else ("", v)
+    core = [int(d) for d in re.findall(r"[0-9]+", base)]
+    rest = rest.lower()
+    label = re.match(r"^[-._+]?(dev|alpha|beta|preview|pre|rc)(?=[-._0-9]|$)", rest)
+    key = core + [0] * (6 - len(core)) + [_LABEL_RANK[label.group(1)] if label else 9]
+    key += [int(d) for d in re.findall(r"[0-9]+", rest)]
+    if rev:
+        key.append(ord(rev.group(1)) - 96)
+    return key
+
+
+def is_current(installed: str | None, target: str | None) -> bool:
+    """Whether `update` would find nothing to do: the installed version is the
+    target or ahead of it (community-scripts' _forge_is_current). A forge's
+    "latest" can be an older line's patch, published after the newer release
+    (Forgejo 15.0.14 LTS after 17.0.4); the script doesn't downgrade to it."""
+    if not installed or not target:
+        return False
+    if installed == target:
+        return True
+    shape = re.compile(r"[0-9]+[._-][0-9]+")
+    if bool(shape.search(installed)) != bool(shape.search(target)):
+        return False
+    return _version_key(installed) > _version_key(target)
+
+
 def safe_url(url: str | None) -> str | None:
     """`url` if it's a plain http(s) link, else None. Guests report some of
     the links the dashboard shows (an apt package's Homepage, for one), and a
@@ -224,7 +260,8 @@ def build_components(checks: list[Check], versions: dict[str, str], latest: dict
         used.update({c.key, c.key + ".pending"})
         if not installed or not target:
             state = "unknown"
-        elif installed == target:
+        elif installed == target or (not c.pin and is_current(installed, target)):
+            # A pin is installed even when it's older (the script holds back).
             state = "current"
         else:
             state = "outdated"

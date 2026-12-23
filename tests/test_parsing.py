@@ -9,7 +9,7 @@ import pytest
 from lxcwatch.cache import TTLCache
 from lxcwatch.jobs import MARK, clean_line, node_script
 from lxcwatch.probe import parse_probe, probe_script
-from lxcwatch.upstream import Check, build_components, deb_upstream_version, package_components, parse_checks, strip_v
+from lxcwatch.upstream import Check, build_components, deb_upstream_version, is_current, package_components, parse_checks, strip_v
 
 HERE = os.path.dirname(__file__)
 
@@ -83,6 +83,31 @@ def test_build_components_states():
     assert comps["Uptime Kuma"]["pending"] is True
     assert comps["Legacy"]["state"] == "untracked"
     assert comps["Legacy"]["installed"] == "0.9"
+
+
+def test_installed_ahead_of_latest_is_current():
+    # Codeberg marked Forgejo's 15.0.14 LTS patch latest, published after 17.0.4.
+    checks = [Check("codeberg", "forgejo", "forgejo/forgejo", None, None)]
+    comp = build_components(checks, {"/root/.forgejo": "17.0.4"}, {("codeberg", "forgejo/forgejo"): "v15.0.14"})[0]
+    assert comp["state"] == "current"
+    comp = build_components(checks, {"/root/.forgejo": "15.0.13"}, {("codeberg", "forgejo/forgejo"): "v15.0.14"})[0]
+    assert comp["state"] == "outdated"
+    # A pin is what `update` installs, even an older one.
+    pinned = [Check("codeberg", "forgejo", "forgejo/forgejo", "15.0.14", None)]
+    comp = build_components(pinned, {"/root/.forgejo": "17.0.4"}, {("codeberg", "forgejo/forgejo"): "v17.0.4"})[0]
+    assert comp["state"] == "outdated"
+
+
+def test_is_current():
+    assert is_current("17.0.4", "15.0.14")
+    assert is_current("1.10.0", "1.9.9")
+    assert not is_current("1.9.9", "1.10.0")
+    assert is_current("2.0.0", "2.0.0-rc.1")
+    assert not is_current("1.0.0-beta38", "1.0.0-rc.1")
+    assert is_current("1.2.3b", "1.2.3a")
+    # Different shapes aren't comparable: report the update.
+    assert not is_current("20260823", "nightly-20260511-414")
+    assert not is_current(None, "1.0.0")
 
 
 def test_parse_probe():
